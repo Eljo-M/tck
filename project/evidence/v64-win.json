@@ -1,0 +1,197 @@
+{
+  "clean_packaging_ok": true,
+  "clean_packaging_violations": [],
+  "modes": {
+    "normal_B_S": {
+      "scenarios": {
+        "scenario_1_exhaustive_last_line_truncations": {
+          "all_k_ge_1_rejected_by_inspectors": true,
+          "all_offsets_recovered_byte_identical_to_golden": true,
+          "cli_boundary_checks": {
+            "k_0": {
+              "all_inspectors_ok": true,
+              "recovered_ok": true,
+              "source_untouched": true
+            },
+            "k_1": {
+              "all_inspectors_ok": true,
+              "recovered_ok": true,
+              "source_untouched": true
+            },
+            "k_1183": {
+              "all_inspectors_ok": true,
+              "recovered_ok": true,
+              "source_untouched": true
+            },
+            "k_592": {
+              "all_inspectors_ok": true,
+              "recovered_ok": true,
+              "source_untouched": true
+            }
+          },
+          "last_line_byte_length": 1184,
+          "offsets_range": "0..1183",
+          "offsets_tested_count": 1184,
+          "ok": true
+        },
+        "scenario_2_adversarial_negative_controls": {
+          "cases": {
+            "neg_1_complete_wrong_predecessor": {
+              "dest_not_created": true,
+              "error_code": "WRONG_PREDECESSOR_IN_PREFIX",
+              "reader_zero_mutation": true,
+              "refused_rc": 2,
+              "source_zero_mutation": true
+            },
+            "neg_2a_omitted_middle_line_raw": {
+              "dest_not_created": true,
+              "error_code": "CORRUPTED_HISTORY_PREFIX",
+              "reader_zero_mutation": true,
+              "refused_rc": 2,
+              "source_zero_mutation": true
+            },
+            "neg_2b_omitted_middle_line_rechained": {
+              "dest_not_created": true,
+              "error_code": "OMITTED_MIDDLE_LINE",
+              "reader_zero_mutation": true,
+              "refused_rc": 2,
+              "source_zero_mutation": true
+            },
+            "neg_3_same_revision_different_digest": {
+              "dest_not_created": true,
+              "error_code": "SAME_REVISION_DIFFERENT_DIGEST",
+              "reader_zero_mutation": true,
+              "refused_rc": 2,
+              "source_zero_mutation": true
+            },
+            "neg_4_unrelated_store_prefix": {
+              "dest_not_created": true,
+              "error_code": "UNRELATED_STORE_PREFIX",
+              "reader_zero_mutation": true,
+              "refused_rc": 2,
+              "source_zero_mutation": true
+            },
+            "neg_5_in_place_refusal": {
+              "error_code": "DEST_MUST_BE_FRESH",
+              "refused_rc": 2,
+              "source_zero_mutation": true
+            }
+          },
+          "ok": true
+        },
+        "scenario_3_genuine_interrupted_append_and_recovery": {
+          "child_exit_code": 137,
+          "fresh_copy_all_inspectors_ok": true,
+          "fresh_copy_journal_synced": true,
+          "ok": true,
+          "recovered_evaluator": "54.0.0",
+          "recovered_revision": 2,
+          "recovered_ticket": "TCK-V64-TORN-01",
+          "torn_store_reader_zero_mutation": true,
+          "torn_store_recovery_zero_mutation": true,
+          "torn_store_rejected_by_all_3_inspectors": true,
+          "torn_tail_bytes_written": 127
+        }
+      },
+      "semantic_ok": true
+    },
+    "optimized_B_S_O": {
+      "scenarios": {
+        "scenario_1_exhaustive_last_line_truncations": {
+          "all_k_ge_1_rejected_by_inspectors": true,
+          "all_offsets_recovered_byte_identical_to_golden": true,
+          "cli_boundary_checks": {
+            "k_0": {
+              "all_inspectors_ok": true,
+              "recovered_ok": true,
+              "source_untouched": true
+            },
+            "k_1": {
+              "all_inspectors_ok": true,
+              "recovered_ok": true,
+              "source_untouched": true
+            },
+            "k_1183": {
+              "all_inspectors_ok": true,
+              "recovered_ok": true,
+              "source_untouched": true
+            },
+            "k_592": {
+              "all_inspectors_ok": true,
+              "recovered_ok": true,
+              "source_untouched": true
+            }
+          },
+          "last_line_byte_length": 1184,
+          "offsets_range": "0..1183",
+          "offsets_tested_count": 1184,
+          "ok": true
+        },
+        "scenario_2_adversarial_negative_controls": {
+          "cases": {
+            "neg_1_complete_wrong_predecessor": {
+              "dest_not_created": true,
+              "error_code": "WRONG_PREDECESSOR_IN_PREFIX",
+              "reader_zero_mutation": true,
+              "refused_rc": 2,
+              "source_zero_mutation": true
+            },
+            "neg_2a_omitted_middle_line_raw": {
+              "dest_not_created": true,
+              "error_code": "CORRUPTED_HISTORY_PREFIX",
+              "reader_zero_mutation": true,
+              "refused_rc": 2,
+              "source_zero_mutation": true
+            },
+            "neg_2b_omitted_middle_line_rechained": {
+              "dest_not_created": true,
+              "error_code": "OMITTED_MIDDLE_LINE",
+              "reader_zero_mutation": true,
+              "refused_rc": 2,
+              "source_zero_mutation": true
+            },
+            "neg_3_same_revision_different_digest": {
+              "dest_not_created": true,
+              "error_code": "SAME_REVISION_DIFFERENT_DIGEST",
+              "reader_zero_mutation": true,
+              "refused_rc": 2,
+              "source_zero_mutation": true
+            },
+            "neg_4_unrelated_store_prefix": {
+              "dest_not_created": true,
+              "error_code": "UNRELATED_STORE_PREFIX",
+              "reader_zero_mutation": true,
+              "refused_rc": 2,
+              "source_zero_mutation": true
+            },
+            "neg_5_in_place_refusal": {
+              "error_code": "DEST_MUST_BE_FRESH",
+              "refused_rc": 2,
+              "source_zero_mutation": true
+            }
+          },
+          "ok": true
+        },
+        "scenario_3_genuine_interrupted_append_and_recovery": {
+          "child_exit_code": 137,
+          "fresh_copy_all_inspectors_ok": true,
+          "fresh_copy_journal_synced": true,
+          "ok": true,
+          "recovered_evaluator": "54.0.0",
+          "recovered_revision": 2,
+          "recovered_ticket": "TCK-V64-TORN-01",
+          "torn_store_reader_zero_mutation": true,
+          "torn_store_recovery_zero_mutation": true,
+          "torn_store_rejected_by_all_3_inspectors": true,
+          "torn_tail_bytes_written": 127
+        }
+      },
+      "semantic_ok": true
+    }
+  },
+  "ok": true,
+  "platform": "win32",
+  "python_version": "3.12.14",
+  "semantic_ok": true,
+  "verifier": "verify_v64_journal_durability_and_recovery"
+}

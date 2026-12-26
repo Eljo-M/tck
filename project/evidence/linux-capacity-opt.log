@@ -1,0 +1,14 @@
+test_concurrent_reservations (__main__.Admission.test_concurrent_reservations) ... ok
+test_full_after_first_write_retains_partial_copy (__main__.Admission.test_full_after_first_write_retains_partial_copy) ... ok
+test_head_selection_before_publish_and_reuse (__main__.Admission.test_head_selection_before_publish_and_reuse) ... ok
+test_invalid_input_does_not_consume_empty_slot (__main__.Admission.test_invalid_input_does_not_consume_empty_slot) ... ok
+test_invalid_limits (__main__.Admission.test_invalid_limits) ... ok
+test_legacy_directories_preserved (__main__.Admission.test_legacy_directories_preserved) ... ok
+test_preflight_exact_boundary (__main__.Admission.test_preflight_exact_boundary) ... ok
+test_refusal_after_writing_preserves_evidence (__main__.Admission.test_refusal_after_writing_preserves_evidence) ... ok
+test_repeated_failures_stop_at_limit (__main__.Admission.test_repeated_failures_stop_at_limit) ... ok
+
+----------------------------------------------------------------------
+Ran 9 tests in 3.243s
+
+OK

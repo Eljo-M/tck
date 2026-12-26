@@ -1,0 +1,116 @@
+{
+  "bindings": [
+    {
+      "allowed_namespaces": [
+        "salt_tank"
+      ],
+      "leaf_tokens": [
+        "tank",
+        "code"
+      ],
+      "required_unit": "none",
+      "required_value_type": "id_str",
+      "target": "device_id"
+    },
+    {
+      "allowed_namespaces": [
+        "salt_tank"
+      ],
+      "leaf_tokens": [
+        "molten",
+        "heat"
+      ],
+      "required_unit": "degC",
+      "required_value_type": "float",
+      "target": "temp_celsius"
+    },
+    {
+      "allowed_namespaces": [
+        "salt_tank"
+      ],
+      "leaf_tokens": [
+        "vessel",
+        "head"
+      ],
+      "required_unit": "kPa",
+      "required_value_type": "float",
+      "target": "pressure_kpa"
+    },
+    {
+      "allowed_namespaces": [
+        "salt_tank"
+      ],
+      "leaf_tokens": [
+        "valve",
+        "lag"
+      ],
+      "required_unit": "ms",
+      "required_value_type": "int",
+      "target": "latency_ms"
+    },
+    {
+      "allowed_namespaces": [
+        "salt_tank"
+      ],
+      "leaf_tokens": [
+        "safety",
+        "trip"
+      ],
+      "required_unit": "none",
+      "required_value_type": "bool",
+      "target": "alert_active"
+    },
+    {
+      "allowed_namespaces": [
+        "heat_loop"
+      ],
+      "leaf_tokens": [
+        "loop",
+        "code"
+      ],
+      "required_unit": "none",
+      "required_value_type": "id_str",
+      "target": "device_id"
+    },
+    {
+      "allowed_namespaces": [
+        "heat_loop"
+      ],
+      "leaf_tokens": [
+        "loop",
+        "heat"
+      ],
+      "required_unit": "degC",
+      "required_value_type": "float",
+      "target": "temp_celsius"
+    }
+  ],
+  "domain": "thermal_storage_array_v38",
+  "include_default_structural_namespaces": true,
+  "namespace_contracts": [
+    {
+      "allow_flat_prefix": false,
+      "allowed_targets": [
+        "device_id",
+        "temp_celsius",
+        "pressure_kpa",
+        "alert_active"
+      ],
+      "mode": "SCOPED_ENTITY",
+      "name": "salt_tank"
+    },
+    {
+      "allow_flat_prefix": false,
+      "allowed_targets": [
+        "device_id",
+        "temp_celsius"
+      ],
+      "mode": "SCOPED_ENTITY",
+      "name": "heat_loop"
+    }
+  ],
+  "online_learning_enabled": false,
+  "registry_id": "thermal_concurrent_v39",
+  "registry_version": "2.0.0-writer-b",
+  "schema_version": "tck_registry_v1"
+}

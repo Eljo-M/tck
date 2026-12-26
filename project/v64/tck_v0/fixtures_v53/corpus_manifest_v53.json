@@ -1,0 +1,31 @@
+{
+  "manifest_version": "v53_frozen_before_eval",
+  "unseen_split_a_v53.json": {
+    "bytes": 13766,
+    "case_count": 42,
+    "families": [
+      "contradictory_suffixes",
+      "dimensional_conflicts",
+      "duplicate_after_normalization",
+      "empty_values",
+      "multilingual_unseen_labels",
+      "unit_conversions",
+      "value_range_wrong_quantity"
+    ],
+    "sha256": "e26fad8698948e8a8b4768214c7a92eb90b68516effd57749d6b0e4d3f02d03e"
+  },
+  "unseen_split_b_v53.json": {
+    "bytes": 13787,
+    "case_count": 42,
+    "families": [
+      "contradictory_suffixes",
+      "dimensional_conflicts",
+      "duplicate_after_normalization",
+      "empty_values",
+      "multilingual_unseen_labels",
+      "unit_conversions",
+      "value_range_wrong_quantity"
+    ],
+    "sha256": "47da4f31624eeb89d436cb3363a3579f860bb1fa44ccee15109d5d8ec5c82e17"
+  }
+}

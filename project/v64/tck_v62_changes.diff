@@ -1,0 +1,1748 @@
+--- a/tck_v0/cli_onboard_v58.py
++++ b/tck_v0/cli_onboard_v58.py
+@@ -32,6 +32,7 @@
+ import hashlib
+ import json
+ import sys
++import tempfile
+ import uuid
+ from dataclasses import asdict, dataclass
+ from pathlib import Path
+@@ -79,11 +80,13 @@
+     _bloom_may_contain,
+     _bloom_popcount,
+     _build_retention_record,
++    _canonical_contract_id,
+     _extract_ledger,
+     _parse_key_epoch,
+     _validate_and_load_retention,
+     cmd_detect_format_v49,
+     cmd_migrate_v49,
++    load_and_validate_registry_v49,
+ )
+ from tck_v0.committed_history_v61 import (
+     append_committed_history_entry_v61,
+@@ -121,6 +124,21 @@
+ REQUIRED_EVALUATOR_VERSION_V58 = REQUIRED_EVALUATOR_VERSION_V56  # "54.0.0"
+ REQUIRED_EVALUATOR_SEMANTICS_V58 = semantics_for_evaluator_version(REQUIRED_EVALUATOR_VERSION_V58)
+ 
++OP_KIND_PUBLISH_REGISTRY = "publish_registry"
++OP_KIND_PUBLISH_REVIEWED_CORRECTION = "publish_reviewed_correction"
++OP_KIND_ROLLBACK = "rollback"
++
++
++def _infer_operation_kind_v62(commit: Dict[str, Any]) -> str:
++    op = commit.get("operation_kind")
++    if isinstance(op, str) and op:
++        return op
++    if commit.get("rolled_back_from_revision") is not None:
++        return OP_KIND_ROLLBACK
++    if isinstance(commit.get("active_reviewed_correction"), dict):
++        return OP_KIND_PUBLISH_REVIEWED_CORRECTION
++    return OP_KIND_PUBLISH_REGISTRY
++
+ NBSP_CONFLICT_EXPLANATION_V58: Dict[str, Any] = {
+     "codepoint": "U+00A0",
+     "codepoint_name": "NO-BREAK SPACE",
+@@ -217,7 +235,21 @@
+ def _commit_pointer_entry_v58(commit: Dict[str, Any], commit_sha256: str) -> Dict[str, Any]:
+     entry = _commit_pointer_entry(commit, commit_sha256)
+     entry["active_reviewed_correction"] = commit.get("active_reviewed_correction")
++    entry["operation_kind"] = _infer_operation_kind_v62(commit)
++    entry["request_fingerprint_sha256"] = commit.get("request_fingerprint_sha256")
+     return entry
++
++
++def _registry_publish_fingerprint_v62(mapper: SafeStaticMapperV25) -> str:
++    return _canonical_json_sha256(
++        {
++            "operation_kind": OP_KIND_PUBLISH_REGISTRY,
++            "active_state_hash": mapper.state_hash,
++            "active_config_hash": mapper.config_hash,
++            "effective_evaluator_version": mapper.evaluator_version,
++            "effective_evaluator_semantics": mapper.evaluator_semantics,
++        }
++    )
+ 
+ 
+ def _canonical_json_sha256(obj: Dict[str, Any]) -> str:
+@@ -385,12 +417,16 @@
+         prior_hash = existing_commit["active_state_hash"]
+         prior_rev = int(existing_commit["revision"])
+ 
+-        # Step 1: Exact lost-ACK idempotent replay check (before CAS).
++        # Step 1: Exact lost-ACK idempotent replay check (before CAS; enforces operation_kind + canonical semantics).
+         if idempotency_key is not None and existing_commit.get("idempotency_key") == idempotency_key:
+-            active_corr = existing_commit.get("active_reviewed_correction") or {}
++            active_corr = existing_commit.get("active_reviewed_correction")
++            existing_op_kind = _infer_operation_kind_v62(existing_commit)
++            existing_fp = existing_commit.get("request_fingerprint_sha256")
+             same_payload = (
+-                isinstance(active_corr, dict)
++                existing_op_kind == OP_KIND_PUBLISH_REVIEWED_CORRECTION
++                and isinstance(active_corr, dict)
+                 and active_corr.get("correction_payload_sha256") == payload_sha256
++                and (existing_fp is None or existing_fp == payload_sha256)
+                 and existing_commit.get("effective_evaluator_version") == proposal.expected_evaluator_version
+                 and existing_commit.get("effective_evaluator_semantics") == proposal.expected_evaluator_semantics
+                 and existing_commit.get("active_config_hash") == proposal.expected_scope_config_hash
+@@ -432,6 +468,12 @@
+ 
+         # Read-only journal check before all policy/stale/CAS guards (zero disk mutation on refusal).
+         journal_state = read_and_verify_committed_history_v61(dest)
++        if not journal_state["ok"]:
++            raise StoreFormatError(
++                f"Corrupted committed_history.jsonl: {journal_state['errors']}",
++                error_code="INCONSISTENT_STORE",
++                field_path="committed_history.jsonl",
++            )
+ 
+         # Step 2: Historical key reuse (bounded ledger + unbounded chronological journal) / epoch / Bloom checks.
+         if idempotency_key is not None and (
+@@ -651,6 +693,8 @@
+             ledger[idempotency_key] = {
+                 "commit_id": commit_id,
+                 "revision": next_rev,
++                "operation_kind": OP_KIND_PUBLISH_REVIEWED_CORRECTION,
++                "request_fingerprint_sha256": payload_sha256,
+                 "active_state_hash": existing_commit["active_state_hash"],
+                 "active_config_hash": existing_commit["active_config_hash"],
+                 "effective_evaluator_version": active_mapper.evaluator_version,
+@@ -701,6 +745,8 @@
+         new_commit: Dict[str, Any] = {
+             "schema_version": SCHEMA_VERSION,
+             "protocol_version": PROTOCOL_VERSION,
++            "operation_kind": OP_KIND_PUBLISH_REVIEWED_CORRECTION,
++            "request_fingerprint_sha256": payload_sha256,
+             "commit_id": commit_id,
+             "idempotency_key": idempotency_key,
+             "idempotency_ledger": ledger,
+@@ -762,6 +808,381 @@
+     }
+ 
+ 
++
++def publish_v62_internal(
++    registry_path: Path,
++    dest: Path,
++    *,
++    evaluator_version: str = DEFAULT_EVALUATOR_VERSION,
++    expected_prior_hash: Optional[str] = None,
++    expected_prior_revision: Optional[int] = None,
++    expected_prior_commit_sha256: Optional[str] = None,
++    idempotency_key: Optional[str] = None,
++    lock_timeout: float = 5.0,
++    on_before_commit_replace: Optional[Callable[[], None]] = None,
++    on_after_commit_replace: Optional[Callable[[], None]] = None,
++) -> Dict[str, Any]:
++    """Transactional registry publish v62: cross-kind idempotency identity, rollback-safe correction history & journal sync."""
++    semantics_for_evaluator_version(evaluator_version)
++    parsed_key_epoch: Optional[int] = None
++    if idempotency_key is not None:
++        parsed_key_epoch = _parse_key_epoch(idempotency_key)
++
++    mapper, _meta = load_and_validate_registry_v49(registry_path, evaluator_version=evaluator_version)
++    req_fp = _registry_publish_fingerprint_v62(mapper)
++    _maybe_inject_fault_v20("after_validation", after_replace=False, attempted_state_hash=mapper.state_hash, dest=dest)
++    dest.mkdir(parents=True, exist_ok=True)
++
++    with _exclusive_local_lock_v21(dest, timeout_s=lock_timeout):
++        commit_path = dest / COMMIT_FILENAME
++        existing_commit: Optional[Dict[str, Any]] = None
++        existing_commit_sha256: Optional[str] = None
++        if commit_path.exists():
++            raw_existing = commit_path.read_bytes()
++            existing_commit_sha256 = hashlib.sha256(raw_existing).hexdigest()
++            existing_commit = json.loads(raw_existing.decode("utf-8"))
++
++        if existing_commit is not None:
++            fmt = detect_and_validate_store_format_v50(
++                dest,
++                native_protocol_version=PROTOCOL_VERSION,
++                require_canonical_keys=True,
++            )
++            if fmt["migration_required"]:
++                raise StoreFormatError(
++                    f"Refusing in-place publish on prior-version store ({fmt['detected_schema']}); "
++                    f"run non-destructive `migrate --source <old> --dest <new>` first.",
++                    error_code="MIGRATION_REQUIRED",
++                    field_path="schema_version",
++                    details={
++                        "detected_schema": fmt["detected_schema"],
++                        "detected_protocol_version": fmt["detected_protocol_version"],
++                        "native_protocol_version": PROTOCOL_VERSION,
++                    },
++                )
++            ret, bloom_buf = _validate_and_load_retention(existing_commit)
++            ledger = _extract_ledger(existing_commit)
++            cur_epoch = int(ret["retention_epoch"])
++            min_epoch = int(ret["min_accepted_epoch"])
++            evicted_key_count = int(ret["evicted_key_count"])
++            evicted_in_epoch = int(ret["evicted_in_epoch"])
++            evicted_max_rev = ret.get("evicted_max_revision")
++            epoch_rotation_count = int(ret["epoch_rotation_count"])
++            gap_floor_rev = ret.get("gap_floor_revision")
++            migrated_from = ret.get("migrated_from_schema")
++        else:
++            bloom_buf = bytearray(BLOOM_BYTES)
++            ledger = {}
++            cur_epoch = 1
++            min_epoch = 1
++            evicted_key_count = 0
++            evicted_in_epoch = 0
++            evicted_max_rev = None
++            epoch_rotation_count = 0
++            gap_floor_rev = None
++            migrated_from = None
++            ret = _build_retention_record(
++                retained_min_revision=None,
++                evicted_max_revision=None,
++                evicted_key_count=0,
++                evicted_in_epoch=0,
++                retention_epoch=1,
++                min_accepted_epoch=1,
++                epoch_rotation_count=0,
++                gap_floor_revision=None,
++                migrated_from_schema=None,
++                bloom_buf=bloom_buf,
++            )
++
++        prior_hash = existing_commit["active_state_hash"] if existing_commit else None
++        prior_rev = int(existing_commit["revision"]) if existing_commit else 0
++
++        # Step 1: Exact lost-ACK replay check (enforces operation_kind == publish_registry + canonical fingerprint).
++        if (
++            existing_commit is not None
++            and idempotency_key is not None
++            and existing_commit.get("idempotency_key") == idempotency_key
++        ):
++            existing_op_kind = _infer_operation_kind_v62(existing_commit)
++            existing_fp = existing_commit.get("request_fingerprint_sha256")
++            same_op_kind = (
++                existing_op_kind == OP_KIND_PUBLISH_REGISTRY
++                and existing_commit.get("active_reviewed_correction") is None
++            )
++            same_eval = (
++                existing_commit.get("effective_evaluator_version") == mapper.evaluator_version
++                and existing_commit.get("effective_evaluator_semantics") == mapper.evaluator_semantics
++            )
++            same_payload = (
++                same_op_kind
++                and same_eval
++                and existing_commit.get("active_state_hash") == mapper.state_hash
++                and existing_commit.get("active_config_hash") == mapper.config_hash
++                and (existing_fp is None or existing_fp == req_fp)
++            )
++            same_parent_hash = existing_commit.get("prior_state_hash") == expected_prior_hash
++            same_parent_rev = (
++                expected_prior_revision is None
++                or existing_commit.get("prior_revision") == expected_prior_revision
++            )
++            same_parent_commit = (
++                expected_prior_commit_sha256 is None
++                or existing_commit.get("prior_commit_sha256") == expected_prior_commit_sha256
++            )
++            if same_payload and same_parent_hash and same_parent_rev and same_parent_commit:
++                hist = _extract_rollback_stack(existing_commit)
++                return {
++                    "ok": True,
++                    "cli_version": CLI_VERSION_V58,
++                    "protocol_version": PROTOCOL_VERSION,
++                    "operation_kind": OP_KIND_PUBLISH_REGISTRY,
++                    "commit_outcome": "IDEMPOTENT_REPLAY",
++                    "idempotent_replay": True,
++                    "idempotency_key": idempotency_key,
++                    "commit_id": existing_commit["commit_id"],
++                    "commit_sha256": existing_commit_sha256,
++                    "revision": int(existing_commit["revision"]),
++                    "rollback_history_depth": len(hist),
++                    "active_state_hash": existing_commit["active_state_hash"],
++                    "active_config_hash": existing_commit["active_config_hash"],
++                    "active_config_version": existing_commit["active_config_version"],
++                    "effective_evaluator_version": existing_commit["effective_evaluator_version"],
++                    "effective_evaluator_semantics": existing_commit["effective_evaluator_semantics"],
++                    "active_contract_id": existing_commit["active_contract_id"],
++                    "idempotency_retention": ret,
++                    "lock_backend": _lock_backend_name(),
++                }
++            raise StaleVersionConflictError(
++                f"idempotency_key_conflict:{idempotency_key}",
++                existing_commit["active_state_hash"],
++            )
++
++        # Read-only journal check before all refusal guards (zero durable bytes mutated on refusal).
++        journal_state = read_and_verify_committed_history_v61(dest)
++        if not journal_state["ok"]:
++            raise StoreFormatError(
++                f"Corrupted committed_history.jsonl: {journal_state['errors']}",
++                error_code="INCONSISTENT_STORE",
++                field_path="committed_history.jsonl",
++            )
++
++        # Step 2: Historical key reuse (bounded ledger + unbounded chronological journal) / epoch / Bloom checks.
++        if idempotency_key is not None and (
++            idempotency_key in ledger or idempotency_key in journal_state["committed_idempotency_keys"]
++        ):
++            raise StaleVersionConflictError(f"idempotency_key_conflict:{idempotency_key}", prior_hash)
++
++        if parsed_key_epoch is not None:
++            if parsed_key_epoch > cur_epoch:
++                raise StaleVersionConflictError(
++                    f"idempotency_key_future_epoch:{idempotency_key}:epoch={parsed_key_epoch}:current={cur_epoch}",
++                    prior_hash,
++                )
++            if parsed_key_epoch < min_epoch:
++                raise StaleVersionConflictError(
++                    f"idempotency_key_expired_epoch:{idempotency_key}:epoch={parsed_key_epoch}:min={min_epoch}",
++                    prior_hash,
++                )
++
++        if idempotency_key is not None and evicted_in_epoch > 0 and _bloom_may_contain(bloom_buf, idempotency_key):
++            raise StaleVersionConflictError(
++                f"idempotency_key_evicted_bloom_reject:{idempotency_key}",
++                prior_hash,
++            )
++
++        # Step 3: Optimistic CAS guard.
++        if existing_commit is not None:
++            if not expected_prior_hash:
++                raise StaleVersionConflictError(None, prior_hash)
++            if expected_prior_hash != prior_hash:
++                raise StaleVersionConflictError(expected_prior_hash, prior_hash)
++            if expected_prior_revision is not None and expected_prior_revision != prior_rev:
++                raise StaleVersionConflictError(f"revision={expected_prior_revision}", f"revision={prior_rev}")
++            if expected_prior_commit_sha256 is not None and expected_prior_commit_sha256 != existing_commit_sha256:
++                raise StaleVersionConflictError(
++                    f"commit_sha256={expected_prior_commit_sha256}",
++                    f"commit_sha256={existing_commit_sha256}",
++                )
++        else:
++            if expected_prior_hash:
++                raise StaleVersionConflictError(expected_prior_hash, None)
++            if expected_prior_revision is not None and expected_prior_revision != 0:
++                raise StaleVersionConflictError(f"revision={expected_prior_revision}", "revision=0")
++            if expected_prior_commit_sha256 is not None:
++                raise StaleVersionConflictError(f"commit_sha256={expected_prior_commit_sha256}", "commit_sha256=None")
++
++        # Step 4: Heal chronological journal & quarantine uncommitted staging ONLY after all guards pass.
++        if existing_commit is not None and existing_commit_sha256 is not None:
++            sync_committed_history_for_existing_v61(dest, existing_commit, existing_commit_sha256)
++            _quarantine_uncommitted_staging_v60(dest, existing_commit)
++
++        next_rev = prior_rev + 1
++        with tempfile.TemporaryDirectory(prefix=".tck_v62_stage_") as sd_str:
++            sd = Path(sd_str)
++            state_bytes = mapper.save_state(sd).read_bytes()
++        state_sha = hashlib.sha256(state_bytes).hexdigest()
++
++        rev_dir = dest / REVISIONS_DIRNAME
++        rev_rel = f"{REVISIONS_DIRNAME}/rev_{next_rev:04d}_{mapper.state_hash[:12]}.json"
++        rev_final = dest / rev_rel
++        rev_tmp = _write_all_fsync_temp(rev_dir, f"rev_{next_rev:04d}", state_bytes, stage="revision_snapshot")
++        _atomic_replace_cross_platform(rev_tmp, rev_final)
++        _fsync_dir(rev_dir)
++        _maybe_inject_fault_v20(
++            "after_stage_before_replace",
++            after_replace=False,
++            attempted_state_hash=mapper.state_hash,
++            dest=dest,
++        )
++
++        rollback_history: List[Dict[str, Any]] = []
++        if existing_commit is not None and existing_commit_sha256 is not None:
++            rollback_history = _extract_rollback_stack(existing_commit)
++            rollback_history.append(_commit_pointer_entry_v58(existing_commit, existing_commit_sha256))
++            if len(rollback_history) > MAX_ROLLBACK_HISTORY:
++                rollback_history = rollback_history[-MAX_ROLLBACK_HISTORY:]
++
++        commit_id = uuid.uuid4().hex
++        if idempotency_key is not None:
++            ledger[idempotency_key] = {
++                "commit_id": commit_id,
++                "revision": next_rev,
++                "operation_kind": OP_KIND_PUBLISH_REGISTRY,
++                "request_fingerprint_sha256": req_fp,
++                "active_state_hash": mapper.state_hash,
++                "active_config_hash": mapper.config_hash,
++                "effective_evaluator_version": mapper.evaluator_version,
++                "effective_evaluator_semantics": mapper.evaluator_semantics,
++                "prior_state_hash": prior_hash,
++                "prior_revision": prior_rev,
++            }
++
++        while len(ledger) > MAX_IDEMPOTENCY_LEDGER:
++            oldest_key = min(ledger.keys(), key=lambda k: (int(ledger[k]["revision"]), k))
++            oldest_entry = ledger.pop(oldest_key)
++            evicted_key_count += 1
++            old_rev = int(oldest_entry["revision"])
++            if evicted_max_rev is None or old_rev > evicted_max_rev:
++                evicted_max_rev = old_rev
++            try:
++                old_epoch = _parse_key_epoch(oldest_key)
++            except InputValidationError:
++                old_epoch = cur_epoch
++            if old_epoch >= min_epoch:
++                _bloom_add(bloom_buf, oldest_key)
++                evicted_in_epoch += 1
++
++        if _bloom_popcount(bloom_buf) >= BLOOM_ROTATE_THRESHOLD_BITS:
++            cur_epoch += 1
++            min_epoch = cur_epoch
++            epoch_rotation_count += 1
++            evicted_in_epoch = 0
++            bloom_buf = bytearray(BLOOM_BYTES)
++
++        retained_min_rev = min((int(v["revision"]) for v in ledger.values()), default=None)
++        new_retention = _build_retention_record(
++            retained_min_revision=retained_min_rev,
++            evicted_max_revision=evicted_max_rev,
++            evicted_key_count=evicted_key_count,
++            evicted_in_epoch=evicted_in_epoch,
++            retention_epoch=cur_epoch,
++            min_accepted_epoch=min_epoch,
++            epoch_rotation_count=epoch_rotation_count,
++            gap_floor_revision=gap_floor_rev,
++            migrated_from_schema=migrated_from,
++            bloom_buf=bloom_buf,
++        )
++
++        new_commit: Dict[str, Any] = {
++            "schema_version": SCHEMA_VERSION,
++            "protocol_version": PROTOCOL_VERSION,
++            "operation_kind": OP_KIND_PUBLISH_REGISTRY,
++            "request_fingerprint_sha256": req_fp,
++            "commit_id": commit_id,
++            "idempotency_key": idempotency_key,
++            "idempotency_ledger": ledger,
++            "idempotency_retention": new_retention,
++            "prior_state_hash": prior_hash,
++            "prior_revision": prior_rev,
++            "prior_commit_sha256": existing_commit_sha256,
++            "revision": next_rev,
++            "active_state_hash": mapper.state_hash,
++            "active_config_hash": mapper.config_hash,
++            "active_config_version": mapper.alias_registry.version,
++            "active_persisted_code_version": mapper.persisted_code_version,
++            "effective_evaluator_version": mapper.evaluator_version,
++            "effective_evaluator_semantics": mapper.evaluator_semantics,
++            "active_contract_id": _canonical_contract_id(mapper.state_hash),
++            "active_state_file": rev_rel,
++            "active_state_file_sha256": state_sha,
++            "active_reviewed_correction": None,
++            "previous_commit": rollback_history[-1] if rollback_history else None,
++            "rollback_history": rollback_history,
++        }
++        commit_bytes = json.dumps(new_commit, indent=2, sort_keys=True).encode("utf-8")
++        commit_sha256 = hashlib.sha256(commit_bytes).hexdigest()
++        commit_tmp = _write_all_fsync_temp(dest, "commit", commit_bytes, stage="commit_pointer")
++
++        if on_before_commit_replace is not None:
++            on_before_commit_replace()
++
++        _atomic_replace_cross_platform(commit_tmp, commit_path)
++        _fsync_dir(dest)
++        append_committed_history_entry_v61(
++            dest,
++            new_commit,
++            commit_sha256,
++            event_type="publish_registry",
++        )
++
++        if on_after_commit_replace is not None:
++            on_after_commit_replace()
++
++        _maybe_inject_fault_v20(
++            "after_replace",
++            after_replace=True,
++            attempted_state_hash=mapper.state_hash,
++            dest=dest,
++        )
++
++    return {
++        "ok": True,
++        "cli_version": CLI_VERSION_V58,
++        "protocol_version": PROTOCOL_VERSION,
++        "operation_kind": OP_KIND_PUBLISH_REGISTRY,
++        "commit_outcome": "COMMITTED",
++        "idempotent_replay": False,
++        "idempotency_key": idempotency_key,
++        "commit_id": commit_id,
++        "commit_sha256": commit_sha256,
++        "revision": next_rev,
++        "rollback_history_depth": len(rollback_history),
++        "active_state_hash": mapper.state_hash,
++        "active_config_hash": mapper.config_hash,
++        "active_config_version": mapper.alias_registry.version,
++        "effective_evaluator_version": mapper.evaluator_version,
++        "effective_evaluator_semantics": mapper.evaluator_semantics,
++        "active_contract_id": new_commit["active_contract_id"],
++        "idempotency_retention": new_retention,
++        "lock_backend": _lock_backend_name(),
++    }
++
++
++def cmd_publish_v62(args: argparse.Namespace) -> int:
++    out = publish_v62_internal(
++        Path(args.registry),
++        Path(args.dest),
++        evaluator_version=args.evaluator_version,
++        expected_prior_hash=args.expected_prior_hash,
++        expected_prior_revision=args.expected_prior_revision,
++        expected_prior_commit_sha256=args.expected_prior_commit_sha256,
++        idempotency_key=args.idempotency_key,
++        lock_timeout=args.lock_timeout,
++    )
++    print(json.dumps(out, indent=2, sort_keys=True))
++    return 0
++
++
+ def cmd_preflight_v58(_args: argparse.Namespace) -> int:
+     backend = _lock_backend_name()
+     print(
+@@ -968,6 +1389,8 @@
+         rolled: Dict[str, Any] = {
+             "schema_version": SCHEMA_VERSION,
+             "protocol_version": PROTOCOL_VERSION,
++            "operation_kind": OP_KIND_ROLLBACK,
++            "request_fingerprint_sha256": None,
+             "commit_id": commit_id,
+             "idempotency_key": None,
+             "idempotency_ledger": ledger,
+@@ -1068,7 +1491,7 @@
+     pp.add_argument("--expected-prior-commit-sha256", default=None)
+     pp.add_argument("--idempotency-key", default=None)
+     pp.add_argument("--lock-timeout", type=float, default=5.0)
+-    pp.set_defaults(func=cmd_publish_v55)
++    pp.set_defaults(func=cmd_publish_v62)
+ 
+     pc = sub.add_parser("publish-reviewed-correction")
+     pc.add_argument("--dest", required=True)
+--- a/tck_v0/committed_history_v61.py
++++ b/tck_v0/committed_history_v61.py
+@@ -1,4 +1,4 @@
+-"""TCK v61 Immutable Chronological Commit & Receipt Journal (100% stdlib, zero mapper imports).
++"""TCK v61/v62 Immutable Chronological Commit & Receipt Journal (100% stdlib, zero mapper imports).
+ 
+ Provides an append-only, hash-chained chronological record (`committed_history.jsonl`)
+ independent of `current_commit.json`, the 64-entry `rollback_history` window, and the
+@@ -7,7 +7,8 @@
+ Invariants:
+ - `current_commit.json` remains the single atomic linearization point.
+ - Every committed revision is appended as one LF-terminated canonical JSON line with
+-  `seq`, `prev_entry_sha256`, and `entry_sha256`, followed by `os.fsync` and dir fsync.
++  `seq`, `prev_entry_sha256`, `entry_sha256`, `operation_kind`, and
++  `request_fingerprint_sha256`, followed by `os.fsync` and dir fsync.
+ - If a process crashes (`os._exit` / `SIGKILL`) after replacing `current_commit.json`
+   and before appending to `committed_history.jsonl`, the next writer under lock heals
+   the journal by appending `existing_commit` first before staging the next revision.
+@@ -21,7 +22,7 @@
+ import json
+ import os
+ from pathlib import Path
+-from typing import Any, Dict, List, Optional, Set, Tuple
++from typing import Any, Dict, List, Optional, Set
+ 
+ HISTORY_JOURNAL_FILENAME = "committed_history.jsonl"
+ HISTORY_ENTRY_SCHEMA_V61 = "tck_committed_history_entry_v61"
+@@ -42,6 +43,17 @@
+         os.fsync(fd)
+     finally:
+         os.close(fd)
++
++
++def _infer_entry_operation_kind(commit: Dict[str, Any], event_type: str) -> str:
++    op = commit.get("operation_kind")
++    if isinstance(op, str) and op:
++        return op
++    if event_type == "rollback" or commit.get("rolled_back_from_revision") is not None:
++        return "rollback"
++    if event_type == "publish_reviewed_correction" or isinstance(commit.get("active_reviewed_correction"), dict):
++        return "publish_reviewed_correction"
++    return "publish_registry"
+ 
+ 
+ def read_and_verify_committed_history_v61(store_dir: Path) -> Dict[str, Any]:
+@@ -58,6 +70,7 @@
+             "last_entry_sha256": GENESIS_PREV_SHA256,
+             "referenced_receipts": {},
+             "committed_idempotency_keys": set(),
++            "committed_idempotency_key_ops": {},
+             "committed_revisions": set(),
+             "errors": [],
+         }
+@@ -70,6 +83,7 @@
+     entries: List[Dict[str, Any]] = []
+     referenced_receipts: Dict[str, str] = {}
+     committed_keys: Set[str] = set()
++    committed_key_ops: Dict[str, str] = {}
+     committed_revs: Set[int] = set()
+     expected_prev_sha = GENESIS_PREV_SHA256
+     expected_seq = 1
+@@ -120,6 +134,7 @@
+         ikey = obj.get("idempotency_key")
+         if isinstance(ikey, str) and ikey:
+             committed_keys.add(ikey)
++            committed_key_ops[ikey] = str(obj.get("operation_kind") or obj.get("event_type") or "")
+ 
+         entries.append(obj)
+         expected_prev_sha = str(recorded_sha) if isinstance(recorded_sha, str) else computed_sha
+@@ -134,6 +149,7 @@
+         "last_entry_sha256": expected_prev_sha,
+         "referenced_receipts": referenced_receipts,
+         "committed_idempotency_keys": committed_keys,
++        "committed_idempotency_key_ops": committed_key_ops,
+         "committed_revisions": committed_revs,
+         "errors": errors,
+     }
+@@ -151,11 +167,7 @@
+     receipt_file: Optional[str] = None
+     receipt_sha256: Optional[str] = None
+     payload_sha256: Optional[str] = None
+-    if isinstance(active_corr, dict) and event_type == "publish_reviewed_correction":
+-        receipt_file = active_corr.get("receipt_file")
+-        receipt_sha256 = active_corr.get("receipt_sha256")
+-        payload_sha256 = active_corr.get("correction_payload_sha256")
+-    elif isinstance(active_corr, dict) and event_type == "backfill_commit":
++    if isinstance(active_corr, dict) and event_type in ("publish_reviewed_correction", "backfill_commit", "rollback"):
+         receipt_file = active_corr.get("receipt_file")
+         receipt_sha256 = active_corr.get("receipt_sha256")
+         payload_sha256 = active_corr.get("correction_payload_sha256")
+@@ -165,6 +177,8 @@
+         "seq": seq,
+         "prev_entry_sha256": prev_entry_sha256,
+         "event_type": event_type,
++        "operation_kind": _infer_entry_operation_kind(commit, event_type),
++        "request_fingerprint_sha256": commit.get("request_fingerprint_sha256"),
+         "revision": int(commit["revision"]),
+         "prior_revision": int(commit.get("prior_revision") or 0),
+         "commit_id": commit.get("commit_id"),
+@@ -261,6 +275,8 @@
+             ev = "rollback"
+         elif existing_commit.get("active_reviewed_correction") is not None:
+             ev = "publish_reviewed_correction"
++        elif existing_commit.get("operation_kind") == "publish_registry":
++            ev = "publish_registry"
+         else:
+             ev = "publish"
+         e = append_committed_history_entry_v61(
+--- /dev/null
++++ b/tck_v0/raw_store_oracle_v62.py
+@@ -0,0 +1,362 @@
++"""TCK v62 Second Independent Raw-File Store Oracle (100% stdlib, ZERO TCK imports).
++
++Independently verifies a durable TCK store strictly from raw disk bytes, SHA-256
++digests, and JSON parsing without importing ANY CLI, mapper, semantic_contract,
++policy_conflict_audit, committed_history_v61, independent_store_inspector_v58, or
++crash_consistency_inspector_v60 module.
++
++Checks:
++1. `current_commit.json` raw integrity, LF endings, `operation_kind` vs payload/rollback
++   invariants, active snapshot SHA-256 + internal `state_hash`/`config_hash`, and active
++   reviewed-correction receipt SHA-256 + provenance/before/after parity.
++2. `committed_history.jsonl` raw LF check, `seq` 1..N continuity, `prev_entry_sha256`
++   hash chain from genesis (`0*64`), recomputed canonical `entry_sha256`, strictly
++   monotonic revisions, zero duplicate non-null `idempotency_key`s across all history,
++   and every historical snapshot & correction receipt SHA-256 intact on disk.
++3. Journal head vs `current_commit.json` coherence: either exact match (clean state)
++   or `journal_last_rev < current_rev` (valid crash-recoverable window between atomic
++   `current_commit.json` replace and journal append).
++4. Optional cross-check against `explain-active` output to verify restored correction
++   audit explanation matches raw disk state.
++"""
++
++from __future__ import annotations
++
++import argparse
++import hashlib
++import json
++import sys
++from pathlib import Path
++from typing import Any, Dict, List, Optional, Set
++
++FORBIDDEN_TCK_MODULES = (
++    "tck_v0.cli_onboard_v49",
++    "tck_v0.cli_onboard_v55",
++    "tck_v0.cli_onboard_v58",
++    "tck_v0.committed_history_v61",
++    "tck_v0.independent_store_inspector_v58",
++    "tck_v0.crash_consistency_inspector_v60",
++    "tck_v0.static_mapper_v25",
++    "tck_v0.semantic_contract_v52",
++    "tck_v0.semantic_contract_v53",
++    "tck_v0.semantic_contract_v54",
++    "tck_v0.policy_conflict_audit_v56",
++)
++
++VALID_OP_KINDS = ("publish_registry", "publish_reviewed_correction", "rollback")
++
++
++def _sha256(data: bytes) -> str:
++    return hashlib.sha256(data).hexdigest()
++
++
++def _canon_sha256(obj: Dict[str, Any]) -> str:
++    return _sha256(json.dumps(obj, sort_keys=True, separators=(",", ":")).encode("utf-8"))
++
++
++def _safe_path(root: Path, rel: str) -> Path:
++    if not isinstance(rel, str) or not rel or rel.startswith("/") or ".." in Path(rel).parts:
++        raise ValueError(f"Unsafe relative path: {rel!r}")
++    r = root.resolve()
++    cand = (root / rel).resolve()
++    cand.relative_to(r)
++    return cand
++
++
++def _verify_raw_file(
++    store_dir: Path,
++    rel: str,
++    expected_sha: str,
++    errors: List[str],
++    label: str,
++) -> Optional[bytes]:
++    try:
++        fpath = _safe_path(store_dir, rel)
++    except ValueError as exc:
++        errors.append(f"{label}: {exc}")
++        return None
++    if not fpath.exists() or not fpath.is_file():
++        errors.append(f"{label}: missing file {rel!r}")
++        return None
++    raw = fpath.read_bytes()
++    actual = _sha256(raw)
++    if actual != expected_sha:
++        errors.append(f"{label}: SHA-256 mismatch for {rel!r} (expected {expected_sha[:12]}, got {actual[:12]})")
++        return None
++    return raw
++
++
++def verify_store_raw_oracle_v62(
++    store_dir: Path,
++    *,
++    explain_output: Optional[Dict[str, Any]] = None,
++) -> Dict[str, Any]:
++    store_dir = Path(store_dir)
++    errors: List[str] = []
++    forbidden_loaded = [m for m in FORBIDDEN_TCK_MODULES if m in sys.modules]
++
++    commit_path = store_dir / "current_commit.json"
++    if not commit_path.exists():
++        return {
++            "ok": False,
++            "oracle": "raw_store_oracle_v62",
++            "forbidden_modules_loaded": forbidden_loaded,
++            "errors": ["Missing current_commit.json"],
++        }
++
++    raw_commit = commit_path.read_bytes()
++    commit_sha = _sha256(raw_commit)
++    if b"\r\n" in raw_commit:
++        errors.append("CRLF line endings in current_commit.json")
++    try:
++        commit = json.loads(raw_commit.decode("utf-8"))
++    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
++        return {
++            "ok": False,
++            "oracle": "raw_store_oracle_v62",
++            "forbidden_modules_loaded": forbidden_loaded,
++            "errors": [f"Corrupted current_commit.json: {exc}"],
++        }
++
++    cur_rev = commit.get("revision")
++    if not isinstance(cur_rev, int) or isinstance(cur_rev, bool) or cur_rev < 1:
++        errors.append(f"Invalid current revision: {cur_rev!r}")
++
++    # 1. Verify operation_kind invariants
++    op_kind = commit.get("operation_kind")
++    active_corr = commit.get("active_reviewed_correction")
++    if op_kind is not None:
++        if op_kind not in VALID_OP_KINDS:
++            errors.append(f"Invalid operation_kind in current_commit.json: {op_kind!r}")
++        elif op_kind == "publish_registry" and active_corr is not None:
++            errors.append("publish_registry commit must not carry active_reviewed_correction")
++        elif op_kind == "publish_reviewed_correction" and not isinstance(active_corr, dict):
++            errors.append("publish_reviewed_correction commit must carry active_reviewed_correction dict")
++        elif op_kind == "rollback" and commit.get("rolled_back_from_revision") is None:
++            errors.append("rollback commit missing rolled_back_from_revision")
++
++    # 2. Verify active state snapshot
++    snap_raw = _verify_raw_file(
++        store_dir,
++        str(commit.get("active_state_file", "")),
++        str(commit.get("active_state_file_sha256", "")),
++        errors,
++        "active_snapshot",
++    )
++    if snap_raw is not None:
++        snap_obj = json.loads(snap_raw.decode("utf-8"))
++        if snap_obj.get("state_hash") != commit.get("active_state_hash"):
++            errors.append("Active snapshot state_hash != current_commit.active_state_hash")
++        if snap_obj.get("config_hash") != commit.get("active_config_hash"):
++            errors.append("Active snapshot config_hash != current_commit.active_config_hash")
++
++    # 3. Verify active reviewed-correction receipt (if present)
++    referenced_receipts: Dict[str, str] = {}
++    active_receipt_obj: Optional[Dict[str, Any]] = None
++    if isinstance(active_corr, dict):
++        rfile = str(active_corr.get("receipt_file", ""))
++        rsha = str(active_corr.get("receipt_sha256", ""))
++        referenced_receipts[rfile] = rsha
++        rec_raw = _verify_raw_file(store_dir, rfile, rsha, errors, "active_correction_receipt")
++        if rec_raw is not None:
++            active_receipt_obj = json.loads(rec_raw.decode("utf-8"))
++            prov = active_receipt_obj.get("provenance") or {}
++            aft = active_receipt_obj.get("after") or {}
++            bef = active_receipt_obj.get("before") or {}
++            for k, cv, rv in (
++                ("correction_payload_sha256", active_corr.get("correction_payload_sha256"), active_receipt_obj.get("correction_payload_sha256")),
++                ("reviewer_id", active_corr.get("reviewer_id"), prov.get("reviewer_id")),
++                ("audit_ticket", active_corr.get("audit_ticket"), prov.get("audit_ticket")),
++                ("original_source_key_repr", active_corr.get("original_source_key_repr"), prov.get("original_source_key_repr")),
++                ("corrected_source_key_repr", active_corr.get("corrected_source_key_repr"), prov.get("corrected_source_key_repr")),
++                ("before_status", active_corr.get("before_status"), bef.get("status")),
++                ("after_status", active_corr.get("after_status"), aft.get("status")),
++                ("after_target", active_corr.get("after_target"), aft.get("target")),
++            ):
++                if cv != rv:
++                    errors.append(f"active_reviewed_correction.{k} disagrees with receipt JSON")
++
++    # 4. Verify rollback_history snapshots & receipts
++    history = commit.get("rollback_history") or []
++    prev_hr = 0
++    for idx, h in enumerate(history):
++        hr = h.get("revision")
++        if not isinstance(hr, int) or hr <= prev_hr or (isinstance(cur_rev, int) and hr >= cur_rev):
++            errors.append(f"rollback_history[{idx}] invalid revision {hr!r}")
++        else:
++            prev_hr = hr
++        _verify_raw_file(
++            store_dir,
++            str(h.get("active_state_file", "")),
++            str(h.get("active_state_file_sha256", "")),
++            errors,
++            f"rollback_history[{idx}].snapshot",
++        )
++        hc = h.get("active_reviewed_correction")
++        if isinstance(hc, dict) and hc.get("receipt_file"):
++            rf = str(hc["receipt_file"])
++            rs = str(hc.get("receipt_sha256", ""))
++            referenced_receipts[rf] = rs
++            _verify_raw_file(store_dir, rf, rs, errors, f"rollback_history[{idx}].receipt")
++
++    # 5. Verify idempotency_ledger receipts
++    ledger = commit.get("idempotency_ledger") or {}
++    for lk, le in sorted(ledger.items()):
++        if isinstance(le, dict) and le.get("receipt_file"):
++            rf = str(le["receipt_file"])
++            rs = str(le.get("receipt_sha256", ""))
++            referenced_receipts[rf] = rs
++            _verify_raw_file(store_dir, rf, rs, errors, f"ledger[{lk}].receipt")
++
++    # 6. Verify committed_history.jsonl independently from raw bytes
++    jpath = store_dir / "committed_history.jsonl"
++    journal_entries: List[Dict[str, Any]] = []
++    journal_keys_seen: Set[str] = set()
++    journal_synced_with_current = False
++    if jpath.exists():
++        jraw = jpath.read_bytes()
++        if b"\r\n" in jraw:
++            errors.append("CRLF line endings in committed_history.jsonl")
++        exp_prev = "0" * 64
++        exp_seq = 1
++        prev_jrev = 0
++        for lno, raw_line in enumerate(jraw.splitlines(), start=1):
++            if not raw_line:
++                errors.append(f"Empty line in committed_history.jsonl:{lno}")
++                continue
++            try:
++                jobj = json.loads(raw_line.decode("utf-8"))
++            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
++                errors.append(f"Malformed JSON in committed_history.jsonl:{lno}: {exc}")
++                continue
++            if jobj.get("seq") != exp_seq:
++                errors.append(f"committed_history.jsonl:{lno} seq mismatch: expected {exp_seq}, got {jobj.get('seq')!r}")
++            if jobj.get("prev_entry_sha256") != exp_prev:
++                errors.append(f"committed_history.jsonl:{lno} broken prev_entry_sha256 chain")
++            jbody = {k: v for k, v in jobj.items() if k != "entry_sha256"}
++            csha = _canon_sha256(jbody)
++            if jobj.get("entry_sha256") != csha:
++                errors.append(f"committed_history.jsonl:{lno} entry_sha256 mismatch")
++            jrev = jobj.get("revision")
++            if not isinstance(jrev, int) or isinstance(jrev, bool) or jrev <= prev_jrev:
++                errors.append(f"committed_history.jsonl:{lno} non-monotonic revision {jrev!r}")
++            else:
++                prev_jrev = jrev
++
++            ikey = jobj.get("idempotency_key")
++            if isinstance(ikey, str) and ikey:
++                if ikey in journal_keys_seen:
++                    errors.append(f"Duplicate committed idempotency_key {ikey!r} in committed_history.jsonl:{lno}")
++                journal_keys_seen.add(ikey)
++
++            sf = jobj.get("active_state_file")
++            ss = jobj.get("active_state_file_sha256")
++            if isinstance(sf, str) and sf:
++                _verify_raw_file(store_dir, sf, str(ss or ""), errors, f"journal[{lno}].snapshot")
++
++            rf = jobj.get("receipt_file")
++            rs = jobj.get("receipt_sha256")
++            if isinstance(rf, str) and rf:
++                if rf in referenced_receipts and referenced_receipts[rf] != rs:
++                    errors.append(f"journal[{lno}] conflicting receipt_sha256 for {rf!r}")
++                referenced_receipts[rf] = str(rs or "")
++                _verify_raw_file(store_dir, rf, str(rs or ""), errors, f"journal[{lno}].receipt")
++
++            journal_entries.append(jobj)
++            exp_prev = str(jobj.get("entry_sha256") or csha)
++            exp_seq += 1
++
++        if journal_entries and isinstance(cur_rev, int):
++            last_j = journal_entries[-1]
++            if last_j.get("revision") == cur_rev:
++                if last_j.get("commit_sha256") != commit_sha:
++                    errors.append("Journal last entry commit_sha256 disagrees with current_commit.json")
++                else:
++                    journal_synced_with_current = True
++            elif int(last_j.get("revision") or 0) > cur_rev:
++                errors.append(f"Journal revision {last_j.get('revision')} ahead of current_commit revision {cur_rev}")
++
++    # 7. Check for unexpected orphan correction receipts in revisions/
++    dangling_tmp: List[str] = []
++    uncommitted_future_receipts: List[str] = []
++    unexpected_orphans: List[str] = []
++    for p in sorted(store_dir.iterdir(), key=lambda x: x.name):
++        if p.is_file() and p.name.endswith(".tmp"):
++            dangling_tmp.append(p.name)
++    rev_dir = store_dir / "revisions"
++    if rev_dir.exists() and rev_dir.is_dir():
++        for p in sorted(rev_dir.iterdir(), key=lambda x: x.name):
++            if not p.is_file():
++                continue
++            rel = f"revisions/{p.name}"
++            if p.name.endswith(".tmp"):
++                dangling_tmp.append(rel)
++            elif p.name.startswith("correction_rev_") and p.name.endswith(".json") and rel not in referenced_receipts:
++                try:
++                    cobj = json.loads(p.read_text(encoding="utf-8"))
++                    if isinstance(cur_rev, int) and cobj.get("published_revision") == cur_rev + 1 and cobj.get("prior_revision") == cur_rev:
++                        uncommitted_future_receipts.append(rel)
++                    else:
++                        unexpected_orphans.append(rel)
++                        errors.append(f"Unexpected orphan correction receipt: {rel}")
++                except (UnicodeDecodeError, json.JSONDecodeError):
++                    unexpected_orphans.append(rel)
++                    errors.append(f"Corrupted unreferenced correction receipt: {rel}")
++
++    # 8. Optional cross-check against explain-active output
++    explain_matches_raw = None
++    if explain_output is not None:
++        explain_matches_raw = True
++        if explain_output.get("revision") != cur_rev:
++            errors.append("explain-active revision != raw current_commit revision")
++            explain_matches_raw = False
++        if explain_output.get("commit_sha256") != commit_sha:
++            errors.append("explain-active commit_sha256 != raw current_commit SHA-256")
++            explain_matches_raw = False
++        if explain_output.get("has_active_reviewed_correction") != (active_receipt_obj is not None):
++            errors.append("explain-active has_active_reviewed_correction disagrees with raw store")
++            explain_matches_raw = False
++        if active_receipt_obj is not None:
++            exp_rec = explain_output.get("active_reviewed_correction_receipt")
++            if exp_rec != active_receipt_obj:
++                errors.append("explain-active receipt payload disagrees with raw receipt JSON on disk")
++                explain_matches_raw = False
++
++    return {
++        "ok": len(errors) == 0 and len(forbidden_loaded) == 0,
++        "oracle": "raw_store_oracle_v62",
++        "forbidden_modules_loaded": forbidden_loaded,
++        "revision": cur_rev,
++        "commit_sha256": commit_sha,
++        "operation_kind": op_kind,
++        "has_active_reviewed_correction": active_receipt_obj is not None,
++        "active_correction_ticket": (
++            active_receipt_obj.get("provenance", {}).get("audit_ticket")
++            if isinstance(active_receipt_obj, dict)
++            else None
++        ),
++        "journal_entry_count": len(journal_entries),
++        "journal_synced_with_current": journal_synced_with_current,
++        "journal_unique_key_count": len(journal_keys_seen),
++        "verified_receipt_count": len(referenced_receipts),
++        "dangling_tmp_files": dangling_tmp,
++        "uncommitted_future_receipts": uncommitted_future_receipts,
++        "unexpected_orphan_receipts": unexpected_orphans,
++        "explain_matches_raw": explain_matches_raw,
++        "errors": errors,
++    }
++
++
++def main(argv: Optional[List[str]] = None) -> int:
++    p = argparse.ArgumentParser(prog="tck-raw-oracle-v62")
++    p.add_argument("--dest", required=True)
++    p.add_argument("--explain-json", default=None)
++    args = p.parse_args(argv)
++    exp = json.loads(Path(args.explain_json).read_text(encoding="utf-8")) if args.explain_json else None
++    rep = verify_store_raw_oracle_v62(Path(args.dest), explain_output=exp)
++    print(json.dumps(rep, indent=2, sort_keys=True))
++    return 0 if rep["ok"] else 1
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+--- /dev/null
++++ b/tck_v0/verify_v62_cross_kind_and_recovery.py
+@@ -0,0 +1,647 @@
++"""TCK v62 Cross-Kind Idempotency, Ordinary-Update Rollback, Dual-Crash & Multi-Writer Verifier.
++
++Pure stdlib, -O-explicit (zero bare `assert` statements), runs under both `-B -S` and `-B -S -O`.
++Keeps `semantic_ok` and `clean_packaging_ok` visibly separated.
++"""
++
++from __future__ import annotations
++
++import hashlib
++import json
++import os
++import subprocess
++import sys
++import tempfile
++import time
++from pathlib import Path
++from typing import Any, Dict, List, Optional, Tuple
++
++from tck_v0.policy_conflict_audit_v56 import spec_sha256_v56
++from tck_v0.semantic_contract_v4 import UnlabeledFieldSpec
++
++
++def _check(cond: bool, msg: str) -> None:
++    if not cond:
++        raise RuntimeError(f"CHECK_FAILED: {msg}")
++
++
++def _sha256_file(p: Path) -> str:
++    return hashlib.sha256(p.read_bytes()).hexdigest()
++
++
++def _snapshot_store_bytes(store_dir: Path) -> Dict[str, str]:
++    snap: Dict[str, str] = {}
++    for p in sorted(store_dir.rglob("*")):
++        if p.is_file() and p.name != ".lock":
++            snap[p.relative_to(store_dir).as_posix()] = _sha256_file(p)
++    return snap
++
++
++def _run_py(
++    repo_root: Path,
++    py_flags: List[str],
++    module_and_args: List[str],
++) -> Tuple[int, str, str]:
++    env = dict(os.environ)
++    env["PYTHONPATH"] = str(repo_root)
++    env["PYTHONDONTWRITEBYTECODE"] = "1"
++    proc = subprocess.run(
++        [sys.executable, *py_flags, "-m", *module_and_args],
++        cwd=str(repo_root),
++        env=env,
++        capture_output=True,
++        text=True,
++        timeout=60,
++    )
++    return proc.returncode, proc.stdout, proc.stderr
++
++
++def _run_cli_json(
++    repo_root: Path,
++    py_flags: List[str],
++    cli_args: List[str],
++) -> Tuple[int, Dict[str, Any]]:
++    rc, out, err = _run_py(repo_root, py_flags, ["tck_v0.cli_onboard_v58", *cli_args])
++    raw = out.strip() if rc == 0 else (err.strip() or out.strip())
++    data = json.loads(raw) if raw else {}
++    return rc, data
++
++
++def _write_registry(repo_root: Path, path: Path, version: str) -> None:
++    base = json.loads((repo_root / "tck_v0" / "fixtures_v39" / "rev1_base_v39.json").read_text(encoding="utf-8"))
++    base["registry_version"] = version
++    path.write_text(json.dumps(base, indent=2, sort_keys=True), encoding="utf-8")
++
++
++def _write_nbsp_batch(path: Path) -> UnlabeledFieldSpec:
++    spec = UnlabeledFieldSpec(
++        source_key="pressure\u00a0kpa",
++        value_type="float",
++        unit="kPa",
++        nullable=False,
++        schema_version="v2",
++        sample_value_pattern="101.3",
++    )
++    batch = {
++        "batch_id": "v62_nbsp_batch",
++        "fields": [
++            {
++                "source_key": spec.source_key,
++                "value_type": spec.value_type,
++                "unit": spec.unit,
++                "nullable": spec.nullable,
++                "schema_version": spec.schema_version,
++                "sample_value_pattern": spec.sample_value_pattern,
++            }
++        ],
++    }
++    path.write_text(json.dumps(batch, indent=2, sort_keys=True), encoding="utf-8")
++    return spec
++
++
++def _write_review(
++    path: Path,
++    orig_spec: UnlabeledFieldSpec,
++    scope_config_hash: str,
++    ticket: str,
++) -> None:
++    review = {
++        "policy_version": "58.0.0",
++        "reviewer_id": "reviewer_v62",
++        "audit_ticket": ticket,
++        "rationale": "Explicit audited replacement of U+00A0 NBSP with ASCII underscore under strict 54.0.0.",
++        "target_index": 0,
++        "original_source_key": orig_spec.source_key,
++        "original_spec_sha256": spec_sha256_v56(orig_spec),
++        "corrected_source_key": "pressure_kpa",
++        "expected_scope_config_hash": scope_config_hash,
++        "expected_evaluator_version": "54.0.0",
++        "expected_evaluator_semantics": "strict_unicode_control_v54",
++    }
++    path.write_text(json.dumps(review, indent=2, sort_keys=True), encoding="utf-8")
++
++
++def _run_oracles(
++    repo_root: Path,
++    py_flags: List[str],
++    store_dir: Path,
++    explain_json_path: Optional[Path] = None,
++    expected_old_rev: Optional[int] = None,
++    expected_new_rev: Optional[int] = None,
++) -> Dict[str, Any]:
++    rc_v58, out_v58, _ = _run_py(repo_root, py_flags, ["tck_v0.independent_store_inspector_v58", "--dest", str(store_dir)])
++    c60_args = ["tck_v0.crash_consistency_inspector_v60", "--dest", str(store_dir)]
++    if expected_old_rev is not None and expected_new_rev is not None:
++        c60_args += ["--expected-old-rev", str(expected_old_rev), "--expected-new-rev", str(expected_new_rev)]
++    rc_v60, out_v60, _ = _run_py(repo_root, py_flags, c60_args)
++    o62_args = ["tck_v0.raw_store_oracle_v62", "--dest", str(store_dir)]
++    if explain_json_path is not None:
++        o62_args += ["--explain-json", str(explain_json_path)]
++    rc_v62, out_v62, _ = _run_py(repo_root, py_flags, o62_args)
++    return {
++        "inspector_v58": {"rc": rc_v58, "report": json.loads(out_v58)},
++        "crash_inspector_v60": {"rc": rc_v60, "report": json.loads(out_v60)},
++        "raw_oracle_v62": {"rc": rc_v62, "report": json.loads(out_v62)},
++    }
++
++
++def _check_clean_packaging(repo_root: Path) -> Tuple[bool, List[str]]:
++    bad: List[str] = []
++    for p in sorted(repo_root.rglob("*")):
++        rel = p.relative_to(repo_root).as_posix()
++        if "__pycache__" in p.parts or p.suffix in (".pyc", ".pyo"):
++            bad.append(rel)
++    return len(bad) == 0, bad
++
++
++def run_v62_suite_in_mode(repo_root: Path, py_flags: List[str]) -> Dict[str, Any]:
++    results: Dict[str, Any] = {}
++    with tempfile.TemporaryDirectory(prefix="tck_v62_run_") as td_str:
++        td = Path(td_str)
++        reg1 = td / "reg_v1.json"
++        reg2 = td / "reg_v2.json"
++        reg3 = td / "reg_v3.json"
++        batch_p = td / "nbsp_batch.json"
++        _write_registry(repo_root, reg1, "39.0.0")
++        _write_registry(repo_root, reg2, "39.0.1")
++        _write_registry(repo_root, reg3, "39.0.2")
++        orig_spec = _write_nbsp_batch(batch_p)
++
++        # =====================================================================
++        # SCENARIOS 1, 2, 3: Cross-kind idempotency (both directions) & rollback
++        # =====================================================================
++        store_a = td / "store_a"
++        rc1, pub1 = _run_cli_json(
++            repo_root,
++            py_flags,
++            [
++                "publish",
++                "--registry", str(reg1),
++                "--dest", str(store_a),
++                "--evaluator-version", "54.0.0",
++                "--idempotency-key", "ep1:base_init",
++            ],
++        )
++        _check(rc1 == 0 and pub1.get("revision") == 1, f"baseline publish failed: {rc1} {pub1}")
++
++        rev_a = td / "review_a.json"
++        _write_review(rev_a, orig_spec, pub1["active_config_hash"], "TCK-V62-NBSP-01")
++        rc2, corr2 = _run_cli_json(
++            repo_root,
++            py_flags,
++            [
++                "publish-reviewed-correction",
++                "--dest", str(store_a),
++                "--input", str(batch_p),
++                "--review", str(rev_a),
++                "--expected-prior-hash", pub1["active_state_hash"],
++                "--expected-prior-revision", "1",
++                "--idempotency-key", "ep1:shared_corr_key",
++            ],
++        )
++        _check(rc2 == 0 and corr2.get("revision") == 2, f"correction publish failed: {rc2} {corr2}")
++
++        # Scenario 1: Normal registry publish reusing active correction key -> MUST FAIL exit 4 & zero byte change
++        before_s1 = _snapshot_store_bytes(store_a)
++        rc_s1, out_s1 = _run_cli_json(
++            repo_root,
++            py_flags,
++            [
++                "publish",
++                "--registry", str(reg1),
++                "--dest", str(store_a),
++                "--evaluator-version", "54.0.0",
++                "--expected-prior-hash", pub1["active_state_hash"],
++                "--expected-prior-revision", "1",
++                "--idempotency-key", "ep1:shared_corr_key",
++            ],
++        )
++        after_s1 = _snapshot_store_bytes(store_a)
++        _check(rc_s1 == 4 and out_s1.get("error_code") == "STALE_VERSION_CONFLICT", f"S1 failed: {rc_s1} {out_s1}")
++        _check(before_s1 == after_s1, "S1 mutated durable store bytes on cross-kind refusal!")
++
++        # Same-kind cold replay of correction key MUST still succeed as IDEMPOTENT_REPLAY
++        rc_s1_ok, out_s1_ok = _run_cli_json(
++            repo_root,
++            py_flags,
++            [
++                "publish-reviewed-correction",
++                "--dest", str(store_a),
++                "--input", str(batch_p),
++                "--review", str(rev_a),
++                "--expected-prior-hash", pub1["active_state_hash"],
++                "--expected-prior-revision", "1",
++                "--idempotency-key", "ep1:shared_corr_key",
++            ],
++        )
++        _check(
++            rc_s1_ok == 0 and out_s1_ok.get("commit_outcome") == "IDEMPOTENT_REPLAY" and out_s1_ok.get("revision") == 2,
++            f"S1 same-kind replay failed: {rc_s1_ok} {out_s1_ok}",
++        )
++        results["scenario_1_cross_kind_reg_reuses_corr_key"] = {
++            "ok": True,
++            "conflict_rc": rc_s1,
++            "conflict_error_code": out_s1.get("error_code"),
++            "zero_bytes_changed": before_s1 == after_s1,
++            "same_kind_replay_outcome": out_s1_ok.get("commit_outcome"),
++        }
++
++        # Scenario 2: Ordinary registry update (rev 3), then correction reusing registry key -> MUST FAIL exit 4 & zero byte change
++        rc3, pub3 = _run_cli_json(
++            repo_root,
++            py_flags,
++            [
++                "publish",
++                "--registry", str(reg2),
++                "--dest", str(store_a),
++                "--evaluator-version", "54.0.0",
++                "--expected-prior-hash", corr2["active_state_hash"],
++                "--expected-prior-revision", "2",
++                "--idempotency-key", "ep1:shared_reg_key",
++            ],
++        )
++        _check(rc3 == 0 and pub3.get("revision") == 3, f"ordinary update rev 3 failed: {rc3} {pub3}")
++
++        rev_b = td / "review_b.json"
++        _write_review(rev_b, orig_spec, pub3["active_config_hash"], "TCK-V62-NBSP-02")
++        before_s2 = _snapshot_store_bytes(store_a)
++        rc_s2, out_s2 = _run_cli_json(
++            repo_root,
++            py_flags,
++            [
++                "publish-reviewed-correction",
++                "--dest", str(store_a),
++                "--input", str(batch_p),
++                "--review", str(rev_b),
++                "--expected-prior-hash", corr2["active_state_hash"],
++                "--expected-prior-revision", "2",
++                "--idempotency-key", "ep1:shared_reg_key",
++            ],
++        )
++        after_s2 = _snapshot_store_bytes(store_a)
++        _check(rc_s2 == 4 and out_s2.get("error_code") == "STALE_VERSION_CONFLICT", f"S2 failed: {rc_s2} {out_s2}")
++        _check(before_s2 == after_s2, "S2 mutated durable store bytes on cross-kind refusal!")
++
++        # Same-kind cold replay of registry key MUST still succeed as IDEMPOTENT_REPLAY
++        rc_s2_ok, out_s2_ok = _run_cli_json(
++            repo_root,
++            py_flags,
++            [
++                "publish",
++                "--registry", str(reg2),
++                "--dest", str(store_a),
++                "--evaluator-version", "54.0.0",
++                "--expected-prior-hash", corr2["active_state_hash"],
++                "--expected-prior-revision", "2",
++                "--idempotency-key", "ep1:shared_reg_key",
++            ],
++        )
++        _check(
++            rc_s2_ok == 0 and out_s2_ok.get("commit_outcome") == "IDEMPOTENT_REPLAY" and out_s2_ok.get("revision") == 3,
++            f"S2 same-kind replay failed: {rc_s2_ok} {out_s2_ok}",
++        )
++        results["scenario_2_cross_kind_corr_reuses_reg_key"] = {
++            "ok": True,
++            "conflict_rc": rc_s2,
++            "conflict_error_code": out_s2.get("error_code"),
++            "zero_bytes_changed": before_s2 == after_s2,
++            "same_kind_replay_outcome": out_s2_ok.get("commit_outcome"),
++        }
++
++        # Scenario 3: Rollback rev 3 -> rev 2 (rev 4) restores EXACT correction and audit explanation
++        rc4, rb4 = _run_cli_json(
++            repo_root,
++            py_flags,
++            [
++                "rollback",
++                "--dest", str(store_a),
++                "--expected-active-revision", "3",
++                "--expected-active-hash", pub3["active_state_hash"],
++            ],
++        )
++        _check(rc4 == 0 and rb4.get("revision") == 4 and rb4.get("restored_revision") == 2, f"S3 rollback failed: {rc4} {rb4}")
++        _check(
++            rb4.get("active_reviewed_correction") == corr2.get("active_reviewed_correction"),
++            "S3 rollback did not restore exact active_reviewed_correction summary!",
++        )
++
++        rc_exp, exp4 = _run_cli_json(repo_root, py_flags, ["explain-active", "--dest", str(store_a)])
++        _check(rc_exp == 0 and exp4.get("has_active_reviewed_correction") is True, f"S3 explain-active failed: {rc_exp} {exp4}")
++        _check("TCK-V62-NBSP-01" in exp4.get("explanation", ""), f"S3 explanation missing ticket: {exp4}")
++        exp_path = td / "explain_rev4.json"
++        exp_path.write_text(json.dumps(exp4, indent=2, sort_keys=True), encoding="utf-8")
++        oracles_s3 = _run_oracles(repo_root, py_flags, store_a, explain_json_path=exp_path)
++        _check(oracles_s3["inspector_v58"]["rc"] == 0, f"S3 inspector_v58 failed: {oracles_s3['inspector_v58']}")
++        _check(oracles_s3["crash_inspector_v60"]["rc"] == 0, f"S3 crash_inspector_v60 failed: {oracles_s3['crash_inspector_v60']}")
++        _check(
++            oracles_s3["raw_oracle_v62"]["rc"] == 0
++            and oracles_s3["raw_oracle_v62"]["report"].get("explain_matches_raw") is True
++            and oracles_s3["raw_oracle_v62"]["report"].get("forbidden_modules_loaded") == [],
++            f"S3 raw_oracle_v62 failed: {oracles_s3['raw_oracle_v62']}",
++        )
++        results["scenario_3_rollback_after_ordinary_update"] = {
++            "ok": True,
++            "revision": rb4["revision"],
++            "restored_revision": rb4["restored_revision"],
++            "restored_ticket": exp4["active_reviewed_correction_receipt"]["provenance"]["audit_ticket"],
++            "explanation": exp4["explanation"],
++            "raw_oracle_v62_ok": oracles_s3["raw_oracle_v62"]["report"]["ok"],
++            "raw_oracle_v62_explain_matches_raw": oracles_s3["raw_oracle_v62"]["report"]["explain_matches_raw"],
++            "raw_oracle_v62_journal_entries": oracles_s3["raw_oracle_v62"]["report"]["journal_entry_count"],
++        }
++
++        # =====================================================================
++        # SCENARIO 4: TWO genuine interrupted recoveries (os._exit(137)) on ONE SAME store
++        # =====================================================================
++        store_b = td / "store_b_dual_crash"
++        rc_b1, b1 = _run_cli_json(
++            repo_root,
++            py_flags,
++            [
++                "publish",
++                "--registry", str(reg1),
++                "--dest", str(store_b),
++                "--evaluator-version", "54.0.0",
++                "--idempotency-key", "ep1:b_init",
++            ],
++        )
++        _check(rc_b1 == 0 and b1["revision"] == 1, f"B1 failed: {b1}")
++        rev_b1 = td / "review_b1.json"
++        _write_review(rev_b1, orig_spec, b1["active_config_hash"], "TCK-V62-CRASH-01")
++        rc_b2, b2 = _run_cli_json(
++            repo_root,
++            py_flags,
++            [
++                "publish-reviewed-correction",
++                "--dest", str(store_b),
++                "--input", str(batch_p),
++                "--review", str(rev_b1),
++                "--expected-prior-hash", b1["active_state_hash"],
++                "--expected-prior-revision", "1",
++                "--idempotency-key", "ep1:b_corr_2",
++            ],
++        )
++        _check(rc_b2 == 0 and b2["revision"] == 2, f"B2 failed: {b2}")
++
++        # Crash #1: os._exit(137) inside child process at on_before_commit_replace during registry publish (rev 3)
++        crash1_code = (
++            "import os\n"
++            "from pathlib import Path\n"
++            "from tck_v0.cli_onboard_v58 import publish_v62_internal\n"
++            "publish_v62_internal(\n"
++            f"    Path({str(reg3)!r}),\n"
++            f"    Path({str(store_b)!r}),\n"
++            "    evaluator_version='54.0.0',\n"
++            f"    expected_prior_hash={b2['active_state_hash']!r},\n"
++            "    expected_prior_revision=2,\n"
++            "    idempotency_key='ep1:b_crash_reg_3',\n"
++            "    on_before_commit_replace=lambda: os._exit(137),\n"
++            ")\n"
++        )
++        env = dict(os.environ)
++        env["PYTHONPATH"] = str(repo_root)
++        env["PYTHONDONTWRITEBYTECODE"] = "1"
++        p_c1 = subprocess.run([sys.executable, *py_flags, "-c", crash1_code], cwd=str(repo_root), env=env, capture_output=True, text=True, timeout=60)
++        _check(p_c1.returncode == 137, f"Crash #1 expected exit 137, got {p_c1.returncode}: {p_c1.stderr}")
++
++        oracles_c1 = _run_oracles(repo_root, py_flags, store_b, expected_old_rev=2, expected_new_rev=3)
++        _check(
++            oracles_c1["crash_inspector_v60"]["rc"] == 0
++            and oracles_c1["crash_inspector_v60"]["report"]["transition_state"] == "OLD_COHERENT_STATE"
++            and oracles_c1["crash_inspector_v60"]["report"]["state_classification"] == "COHERENT_CRASH_RECOVERABLE",
++            f"Crash #1 crash_inspector_v60 failed: {oracles_c1['crash_inspector_v60']}",
++        )
++        _check(
++            oracles_c1["raw_oracle_v62"]["rc"] == 0 and oracles_c1["raw_oracle_v62"]["report"]["revision"] == 2,
++            f"Crash #1 raw_oracle_v62 failed: {oracles_c1['raw_oracle_v62']}",
++        )
++
++        # Recover from Crash #1 in fresh cold process
++        rc_b3, b3 = _run_cli_json(
++            repo_root,
++            py_flags,
++            [
++                "publish",
++                "--registry", str(reg3),
++                "--dest", str(store_b),
++                "--evaluator-version", "54.0.0",
++                "--expected-prior-hash", b2["active_state_hash"],
++                "--expected-prior-revision", "2",
++                "--idempotency-key", "ep1:b_crash_reg_3",
++            ],
++        )
++        _check(rc_b3 == 0 and b3["revision"] == 3 and b3["commit_outcome"] == "COMMITTED", f"Crash #1 recovery failed: {rc_b3} {b3}")
++
++        # Crash #2 (SAME store!): os._exit(137) right AFTER current_commit.json replace and BEFORE journal append & ACK
++        rev_b2 = td / "review_b2.json"
++        _write_review(rev_b2, orig_spec, b3["active_config_hash"], "TCK-V62-CRASH-02")
++        crash2_code = (
++            "import os\n"
++            "from pathlib import Path\n"
++            "import tck_v0.cli_onboard_v58 as mod\n"
++            "mod.append_committed_history_entry_v61 = lambda *a, **k: os._exit(137)\n"
++            f"prop = mod._load_review_proposal_v58(Path({str(rev_b2)!r}))\n"
++            "mod.publish_reviewed_correction_v58_internal(\n"
++            f"    Path({str(store_b)!r}),\n"
++            f"    Path({str(batch_p)!r}),\n"
++            "    prop,\n"
++            f"    expected_prior_hash={b3['active_state_hash']!r},\n"
++            "    expected_prior_revision=3,\n"
++            "    idempotency_key='ep1:b_crash_corr_4',\n"
++            ")\n"
++        )
++        p_c2 = subprocess.run([sys.executable, *py_flags, "-c", crash2_code], cwd=str(repo_root), env=env, capture_output=True, text=True, timeout=60)
++        _check(p_c2.returncode == 137, f"Crash #2 expected exit 137, got {p_c2.returncode}: {p_c2.stderr}")
++
++        oracles_c2 = _run_oracles(repo_root, py_flags, store_b, expected_old_rev=3, expected_new_rev=4)
++        _check(
++            oracles_c2["crash_inspector_v60"]["rc"] == 0
++            and oracles_c2["crash_inspector_v60"]["report"]["transition_state"] == "NEW_COHERENT_STATE",
++            f"Crash #2 crash_inspector_v60 failed: {oracles_c2['crash_inspector_v60']}",
++        )
++        _check(
++            oracles_c2["raw_oracle_v62"]["rc"] == 0
++            and oracles_c2["raw_oracle_v62"]["report"]["revision"] == 4
++            and oracles_c2["raw_oracle_v62"]["report"]["journal_synced_with_current"] is False,
++            f"Crash #2 raw_oracle_v62 failed: {oracles_c2['raw_oracle_v62']}",
++        )
++
++        # Retry after Crash #2 in fresh cold process -> IDEMPOTENT_REPLAY (no duplicate effect!)
++        rc_b4_replay, b4_replay = _run_cli_json(
++            repo_root,
++            py_flags,
++            [
++                "publish-reviewed-correction",
++                "--dest", str(store_b),
++                "--input", str(batch_p),
++                "--review", str(rev_b2),
++                "--expected-prior-hash", b3["active_state_hash"],
++                "--expected-prior-revision", "3",
++                "--idempotency-key", "ep1:b_crash_corr_4",
++            ],
++        )
++        _check(
++            rc_b4_replay == 0 and b4_replay["commit_outcome"] == "IDEMPOTENT_REPLAY" and b4_replay["revision"] == 4,
++            f"Crash #2 idempotent retry failed: {rc_b4_replay} {b4_replay}",
++        )
++
++        # Follow-up rollback on SAME store heals journal (rev 4 + rev 5)
++        rc_b5, b5 = _run_cli_json(
++            repo_root,
++            py_flags,
++            [
++                "rollback",
++                "--dest", str(store_b),
++                "--expected-active-revision", "4",
++                "--expected-active-hash", b4_replay["active_state_hash"],
++            ],
++        )
++        _check(rc_b5 == 0 and b5["revision"] == 5 and b5["restored_revision"] == 3, f"Crash #2 follow-up rollback failed: {b5}")
++        oracles_b5 = _run_oracles(repo_root, py_flags, store_b)
++        _check(
++            oracles_b5["raw_oracle_v62"]["rc"] == 0
++            and oracles_b5["raw_oracle_v62"]["report"]["journal_synced_with_current"] is True
++            and oracles_b5["raw_oracle_v62"]["report"]["journal_entry_count"] == 5,
++            f"Post-dual-crash raw_oracle_v62 failed: {oracles_b5['raw_oracle_v62']}",
++        )
++        _check(oracles_b5["inspector_v58"]["rc"] == 0, f"Post-dual-crash inspector_v58 failed: {oracles_b5['inspector_v58']}")
++        _check(oracles_b5["crash_inspector_v60"]["rc"] == 0, f"Post-dual-crash crash_inspector_v60 failed: {oracles_b5['crash_inspector_v60']}")
++
++        results["scenario_4_dual_interrupted_recovery_same_store"] = {
++            "ok": True,
++            "crash_1_exit_code": p_c1.returncode,
++            "crash_1_boundary": "publish_registry:on_before_commit_replace",
++            "crash_1_state_before_recovery": oracles_c1["crash_inspector_v60"]["report"]["state_classification"],
++            "crash_1_recovered_revision": b3["revision"],
++            "crash_2_exit_code": p_c2.returncode,
++            "crash_2_boundary": "publish_reviewed_correction:after_replace_before_journal_and_ack",
++            "crash_2_journal_lag_detected_by_oracle": not oracles_c2["raw_oracle_v62"]["report"]["journal_synced_with_current"],
++            "crash_2_retry_outcome": b4_replay["commit_outcome"],
++            "final_healed_revision": b5["revision"],
++            "final_journal_entries": oracles_b5["raw_oracle_v62"]["report"]["journal_entry_count"],
++            "final_journal_synced": oracles_b5["raw_oracle_v62"]["report"]["journal_synced_with_current"],
++        }
++
++        # =====================================================================
++        # SCENARIO 5: Multi-writer concurrent OS barrier race (publish vs publish-reviewed-correction)
++        # =====================================================================
++        store_c = td / "store_c_multiwriter"
++        rc_c1, c1 = _run_cli_json(
++            repo_root,
++            py_flags,
++            [
++                "publish",
++                "--registry", str(reg1),
++                "--dest", str(store_c),
++                "--evaluator-version", "54.0.0",
++                "--idempotency-key", "ep1:c_init",
++            ],
++        )
++        _check(rc_c1 == 0 and c1["revision"] == 1, f"C1 failed: {c1}")
++        rev_c = td / "review_c.json"
++        _write_review(rev_c, orig_spec, c1["active_config_hash"], "TCK-V62-RACE-01")
++        ready_a = td / "ready_a.flag"
++        ready_b = td / "ready_b.flag"
++        go_flag = td / "go.flag"
++
++        worker_a = (
++            "import json, time\n"
++            "from pathlib import Path\n"
++            "from tck_v0.cli_onboard_v58 import main\n"
++            f"Path({str(ready_a)!r}).write_text('1')\n"
++            f"while not Path({str(go_flag)!r}).exists(): time.sleep(0.005)\n"
++            "rc = main([\n"
++            "    'publish',\n"
++            f"    '--registry', {str(reg2)!r},\n"
++            f"    '--dest', {str(store_c)!r},\n"
++            "    '--evaluator-version', '54.0.0',\n"
++            f"    '--expected-prior-hash', {c1['active_state_hash']!r},\n"
++            "    '--expected-prior-revision', '1',\n"
++            "    '--idempotency-key', 'ep1:race_reg_writer',\n"
++            "])\n"
++            "raise SystemExit(rc)\n"
++        )
++        worker_b = (
++            "import json, time\n"
++            "from pathlib import Path\n"
++            "from tck_v0.cli_onboard_v58 import main\n"
++            f"Path({str(ready_b)!r}).write_text('1')\n"
++            f"while not Path({str(go_flag)!r}).exists(): time.sleep(0.005)\n"
++            "rc = main([\n"
++            "    'publish-reviewed-correction',\n"
++            f"    '--dest', {str(store_c)!r},\n"
++            f"    '--input', {str(batch_p)!r},\n"
++            f"    '--review', {str(rev_c)!r},\n"
++            f"    '--expected-prior-hash', {c1['active_state_hash']!r},\n"
++            "    '--expected-prior-revision', '1',\n"
++            "    '--idempotency-key', 'ep1:race_corr_writer',\n"
++            "])\n"
++            "raise SystemExit(rc)\n"
++        )
++        pa = subprocess.Popen([sys.executable, *py_flags, "-c", worker_a], cwd=str(repo_root), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
++        pb = subprocess.Popen([sys.executable, *py_flags, "-c", worker_b], cwd=str(repo_root), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
++        deadline = time.time() + 15.0
++        while not (ready_a.exists() and ready_b.exists()):
++            _check(time.time() < deadline, "Multi-writer barrier timed out")
++            time.sleep(0.01)
++        go_flag.write_text("GO", encoding="utf-8")
++        out_a, err_a = pa.communicate(timeout=30)
++        out_b, err_b = pb.communicate(timeout=30)
++        rcs = sorted([pa.returncode, pb.returncode])
++        _check(
++            rcs in ([0, 2], [0, 4]),
++            f"Multi-writer expected [0, 2] or [0, 4], got {rcs}; A=({pa.returncode},{err_a}), B=({pb.returncode},{err_b})",
++        )
++        loser_err = json.loads((err_b if pa.returncode == 0 else err_a).strip())
++        _check(
++            loser_err.get("commit_outcome") == "DEFINITELY_UNCOMMITTED"
++            and loser_err.get("error_code") in ("STALE_VERSION_CONFLICT", "STALE_REVIEW_SCOPE_MISMATCH"),
++            f"Unexpected loser error payload: {loser_err}",
++        )
++        winner_kind = "publish_registry" if pa.returncode == 0 else "publish_reviewed_correction"
++        oracles_c = _run_oracles(repo_root, py_flags, store_c)
++        _check(oracles_c["inspector_v58"]["rc"] == 0, f"Race inspector_v58 failed: {oracles_c['inspector_v58']}")
++        _check(oracles_c["crash_inspector_v60"]["rc"] == 0, f"Race crash_inspector_v60 failed: {oracles_c['crash_inspector_v60']}")
++        _check(
++            oracles_c["raw_oracle_v62"]["rc"] == 0
++            and oracles_c["raw_oracle_v62"]["report"]["journal_entry_count"] == 2
++            and oracles_c["raw_oracle_v62"]["report"]["journal_synced_with_current"] is True
++            and oracles_c["raw_oracle_v62"]["report"]["operation_kind"] == winner_kind,
++            f"Race raw_oracle_v62 failed: {oracles_c['raw_oracle_v62']}",
++        )
++        results["scenario_5_multi_writer_race"] = {
++            "ok": True,
++            "child_exit_codes": {"registry_writer": pa.returncode, "correction_writer": pb.returncode},
++            "winner_operation_kind": winner_kind,
++            "journal_entries": oracles_c["raw_oracle_v62"]["report"]["journal_entry_count"],
++            "journal_synced": oracles_c["raw_oracle_v62"]["report"]["journal_synced_with_current"],
++        }
++
++    return {"semantic_ok": True, "scenarios": results}
++
++
++def main(argv: Optional[List[str]] = None) -> int:
++    repo_root = Path(__file__).resolve().parent.parent
++    normal_res = run_v62_suite_in_mode(repo_root, ["-B", "-S"])
++    opt_res = run_v62_suite_in_mode(repo_root, ["-B", "-S", "-O"])
++    clean_ok, bad_files = _check_clean_packaging(repo_root)
++    semantic_ok = bool(normal_res["semantic_ok"] and opt_res["semantic_ok"])
++    report = {
++        "ok": semantic_ok and clean_ok,
++        "verifier": "verify_v62_cross_kind_and_recovery",
++        "platform": sys.platform,
++        "python_version": sys.version.split()[0],
++        "semantic_ok": semantic_ok,
++        "clean_packaging_ok": clean_ok,
++        "clean_packaging_violations": bad_files,
++        "modes": {
++            "normal_B_S": normal_res,
++            "optimized_B_S_O": opt_res,
++        },
++    }
++    print(json.dumps(report, indent=2, sort_keys=True))
++    return 0 if report["ok"] else 1
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+--- /dev/null
++++ b/tests/test_v62_cross_kind_and_recovery.py
+@@ -0,0 +1,103 @@
++"""TCK v62 Regression Suite: Cross-Kind Idempotency, Ordinary-Update Rollback, Dual Crash & Raw Oracle.
++
++All checks are -O-explicit (zero bare `assert` statements).
++"""
++
++from __future__ import annotations
++
++import hashlib
++import json
++import os
++import subprocess
++import sys
++import tempfile
++from pathlib import Path
++from typing import Any, Dict, List
++
++REPO_ROOT = Path(__file__).resolve().parent.parent
++
++PINNED_BASELINES: Dict[str, str] = {
++    "tck_v0/cli_onboard_v49.py": "fcee3343fd8fda0a6357d7c22ce79444571efccc74118767f123b9dc2b979f41",
++    "tck_v0/cli_onboard_v55.py": "2ab7d0ccf1902c958bbebdaf80d5c1ee648b539c9aec4af9870b1b151b4d9517",
++    "tck_v0/semantic_contract_v52.py": "412ef23c9e13af209afd71dd1fc3b762f92921fdbcca6abae19f3b966f2e5365",
++    "tck_v0/semantic_contract_v53.py": "6ec2562e3d0bc9321c067c78b48a96bfb14026bf0a5449e058e2b15254c570d2",
++    "tck_v0/semantic_contract_v54.py": "b405d873abfcf85aafbeec9ae79637e06e4bd875e6334d2ae47cdccb12b9f979",
++    "tck_v0/policy_conflict_audit_v56.py": "2cf522c695fb61cec72da6a9cc492313eafb695b55fcd92e8c475a265967d524",
++    "tck_v0/fixtures_v52/dev_families_v52.json": "c3a29c70e64b8e8892411b809272988c3b37be6abc2041e7031fba88162c4f90",
++    "tck_v0/fixtures_v54/strict_unicode_probes_v54.json": "262ec45eb3eb54549755511b8ef7e2cbf7b0a3c53c6d85af7dbe272ac7cd431f",
++}
++
++
++def _expect(cond: bool, msg: str) -> None:
++    if not cond:
++        raise AssertionError(msg)
++
++
++def _run_py(py_flags: List[str], module_args: List[str]) -> subprocess.CompletedProcess[str]:
++    env = dict(os.environ)
++    env["PYTHONPATH"] = str(REPO_ROOT)
++    env["PYTHONDONTWRITEBYTECODE"] = "1"
++    return subprocess.run(
++        [sys.executable, *py_flags, "-m", *module_args],
++        cwd=str(REPO_ROOT),
++        env=env,
++        capture_output=True,
++        text=True,
++        timeout=120,
++    )
++
++
++def test_v62_verifier_normal_and_optimized() -> None:
++    proc = _run_py(["-B", "-S", "-O"], ["tck_v0.verify_v62_cross_kind_and_recovery"])
++    _expect(proc.returncode == 0, f"verify_v62 failed rc={proc.returncode}: {proc.stderr}\n{proc.stdout}")
++    rep = json.loads(proc.stdout)
++    _expect(rep.get("ok") is True, f"verify_v62 ok!=True: {rep}")
++    _expect(rep.get("semantic_ok") is True, f"verify_v62 semantic_ok!=True: {rep}")
++    _expect(rep.get("clean_packaging_ok") is True, f"verify_v62 clean_packaging_ok!=True: {rep}")
++    for mode_name in ("normal_B_S", "optimized_B_S_O"):
++        mode = rep["modes"][mode_name]
++        _expect(mode.get("semantic_ok") is True, f"{mode_name} semantic_ok!=True")
++        sc = mode["scenarios"]
++        _expect(sc["scenario_1_cross_kind_reg_reuses_corr_key"]["zero_bytes_changed"] is True, f"{mode_name} S1 bytes changed")
++        _expect(sc["scenario_2_cross_kind_corr_reuses_reg_key"]["zero_bytes_changed"] is True, f"{mode_name} S2 bytes changed")
++        _expect(sc["scenario_3_rollback_after_ordinary_update"]["restored_ticket"] == "TCK-V62-NBSP-01", f"{mode_name} S3 ticket")
++        _expect(sc["scenario_4_dual_interrupted_recovery_same_store"]["final_journal_entries"] == 5, f"{mode_name} S4 journal")
++        _expect(sc["scenario_5_multi_writer_race"]["journal_synced"] is True, f"{mode_name} S5 race")
++
++
++def test_v62_raw_oracle_negative_control_and_zero_imports() -> None:
++    with tempfile.TemporaryDirectory(prefix="tck_v62_oracle_neg_") as td_str:
++        td = Path(td_str)
++        store = td / "store"
++        reg = REPO_ROOT / "tck_v0" / "fixtures_v39" / "rev1_base_v39.json"
++        p1 = _run_py(
++            ["-B", "-S", "-O"],
++            ["tck_v0.cli_onboard_v58", "publish", "--registry", str(reg), "--dest", str(store), "--evaluator-version", "54.0.0", "--idempotency-key", "ep1:o1"],
++        )
++        _expect(p1.returncode == 0, f"publish failed: {p1.stderr}")
++
++        # Positive oracle check
++        po = _run_py(["-B", "-S", "-O"], ["tck_v0.raw_store_oracle_v62", "--dest", str(store)])
++        _expect(po.returncode == 0, f"oracle failed on clean store: {po.stdout} {po.stderr}")
++        orep = json.loads(po.stdout)
++        _expect(orep["forbidden_modules_loaded"] == [], f"oracle loaded forbidden modules: {orep['forbidden_modules_loaded']}")
++        _expect(orep["journal_synced_with_current"] is True, f"journal not synced: {orep}")
++
++        # Negative control: tamper with committed_history.jsonl entry_sha256 -> oracle MUST fail exit 1
++        jpath = store / "committed_history.jsonl"
++        jobj = json.loads(jpath.read_text(encoding="utf-8").strip())
++        jobj["entry_sha256"] = "0" * 64
++        jpath.write_text(json.dumps(jobj, sort_keys=True, separators=(",", ":")) + "\n", encoding="utf-8")
++
++        po_bad = _run_py(["-B", "-S", "-O"], ["tck_v0.raw_store_oracle_v62", "--dest", str(store)])
++        _expect(po_bad.returncode == 1, f"oracle failed to catch tampered journal: rc={po_bad.returncode}")
++        brep = json.loads(po_bad.stdout)
++        _expect(brep["ok"] is False and len(brep["errors"]) >= 1, f"expected oracle errors: {brep}")
++
++
++def test_v62_pinned_baselines_byte_identical() -> None:
++    for rel, expected_sha in PINNED_BASELINES.items():
++        fpath = REPO_ROOT / rel
++        _expect(fpath.exists(), f"Missing pinned baseline file: {rel}")
++        actual = hashlib.sha256(fpath.read_bytes()).hexdigest()
++        _expect(actual == expected_sha, f"Pinned baseline modified: {rel} ({actual} != {expected_sha})")

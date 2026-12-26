@@ -1,0 +1,14 @@
+test_changed_output_refused (__main__.RecoveryChecks.test_changed_output_refused) ... ok
+test_changed_receipt_refused (__main__.RecoveryChecks.test_changed_receipt_refused) ... ok
+test_invalid_partial_tail_is_structured_refusal (__main__.RecoveryChecks.test_invalid_partial_tail_is_structured_refusal) ... ok
+test_lost_reply_after_rename (__main__.RecoveryChecks.test_lost_reply_after_rename) ... ok
+test_nested_output_refused (__main__.RecoveryChecks.test_nested_output_refused) ... ok
+test_rename_failure_then_retry (__main__.RecoveryChecks.test_rename_failure_then_retry) ... ok
+test_six_contenders (__main__.RecoveryChecks.test_six_contenders) ... ok
+test_unrelated_destination_refused (__main__.RecoveryChecks.test_unrelated_destination_refused) ... ok
+test_wrong_source_stops_before_creating_directories (__main__.RecoveryChecks.test_wrong_source_stops_before_creating_directories) ... ok
+
+----------------------------------------------------------------------
+Ran 9 tests in 4.448s
+
+OK

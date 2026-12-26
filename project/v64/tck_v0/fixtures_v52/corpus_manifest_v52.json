@@ -1,0 +1,25 @@
+{
+  "dev_families_v52.json": {
+    "bytes": 9506,
+    "case_count": 24,
+    "families": [
+      "ambiguous_unit_aliases",
+      "benign_unicode",
+      "duplicate_normalized_headers",
+      "noisy_columns"
+    ],
+    "sha256": "c3a29c70e64b8e8892411b809272988c3b37be6abc2041e7031fba88162c4f90"
+  },
+  "holdout_families_v52.json": {
+    "bytes": 9275,
+    "case_count": 24,
+    "families": [
+      "conflicting_aliases",
+      "missing_metadata",
+      "original_field_ordering",
+      "sparse_rows"
+    ],
+    "sha256": "48a7c37538bc75f3a4a45f91626755182da4c0b11b914d9c46dfc6cbc101a94e"
+  },
+  "manifest_version": "v52_pinned_before_eval"
+}

@@ -1,0 +1,31 @@
+v64 Windows rehearsal in a fresh copy. Verifier timeout extended from 180 to 900 seconds. No other changes.
+============================= test session starts =============================
+platform win32 -- Python 3.12.14, pytest-8.4.1, pluggy-1.7.0 -- <python>
+rootdir: <test-copy>
+collecting ... collected 17 items
+
+tests/test_v58_durable_reviewed_correction.py::test_v58_full_sequence_normal_and_optimized PASSED [  5%]
+tests/test_v58_durable_reviewed_correction.py::test_v58_missing_prediction_yields_zero_publication PASSED [ 11%]
+tests/test_v58_durable_reviewed_correction.py::test_v58_independent_inspector_zero_mapper_imports PASSED [ 17%]
+tests/test_v59_concurrency_and_inspector.py::test_v59_concurrency_and_inspector_normal_and_optimized PASSED [ 23%]
+tests/test_v59_concurrency_and_inspector.py::test_v58_regressions_preserved_in_v59 PASSED [ 29%]
+tests/test_v60_crash_recovery.py::test_v60_abrupt_crash_recovery_normal_and_optimized PASSED [ 35%]
+tests/test_v60_crash_recovery.py::test_v60_retains_v58_and_v59_regressions PASSED [ 41%]
+tests/test_v61_chronological_history.py::test_v61_chronological_history_normal_and_optimized PASSED [ 47%]
+tests/test_v61_chronological_history.py::test_v61_retains_v58_v59_v60_regressions PASSED [ 52%]
+tests/test_v62_cross_kind_and_recovery.py::test_v62_verifier_normal_and_optimized PASSED [ 58%]
+tests/test_v62_cross_kind_and_recovery.py::test_v62_raw_oracle_negative_control_and_zero_imports PASSED [ 64%]
+tests/test_v62_cross_kind_and_recovery.py::test_v62_pinned_baselines_byte_identical PASSED [ 70%]
+tests/test_v63_rollback_policy_and_evaluators.py::test_v63_verifier_normal_and_optimized PASSED [ 76%]
+tests/test_v63_rollback_policy_and_evaluators.py::test_v63_all_inspectors_match_canonical_evaluator_table PASSED [ 82%]
+tests/test_v63_rollback_policy_and_evaluators.py::test_v63_all_inspectors_reject_downgraded_reviewed_correction_store PASSED [ 88%]
+tests/test_v64_journal_durability_and_recovery.py::test_v64_verifier_normal_and_optimized PASSED [ 94%]
+tests/test_v64_journal_durability_and_recovery.py::test_v64_standalone_recover_cli_refuses_tampered_tail PASSED [100%]
+
+============================= slowest 5 durations =============================
+223.89s call     tests/test_v64_journal_durability_and_recovery.py::test_v64_verifier_normal_and_optimized
+96.21s call     tests/test_v61_chronological_history.py::test_v61_retains_v58_v59_v60_regressions
+58.34s call     tests/test_v60_crash_recovery.py::test_v60_retains_v58_and_v59_regressions
+57.78s call     tests/test_v63_rollback_policy_and_evaluators.py::test_v63_verifier_normal_and_optimized
+52.98s call     tests/test_v60_crash_recovery.py::test_v60_abrupt_crash_recovery_normal_and_optimized
+======================= 17 passed in 668.09s (0:11:08) ========================

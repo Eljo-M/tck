@@ -1,0 +1,1200 @@
+--- a/tck_v0/cli_onboard_v58.py
++++ b/tck_v0/cli_onboard_v58.py
+@@ -93,6 +93,10 @@
+     read_and_verify_committed_history_v61,
+     sync_committed_history_for_existing_v61,
+ )
++from tck_v0.recover_history_v64 import (
++    HistoryRecoveryRefusedError,
++    recover_history_to_fresh_copy_v64,
++)
+ from tck_v0.cli_onboard_v55 import (
+     DEFAULT_EVALUATOR_VERSION,
+     cmd_dry_run_v55,
+@@ -1525,6 +1529,12 @@
+     return 0
+ 
+ 
++def cmd_recover_history_v64(args: argparse.Namespace) -> int:
++    out = recover_history_to_fresh_copy_v64(Path(args.source), Path(args.dest))
++    print(json.dumps(out, indent=2, sort_keys=True))
++    return 0
++
++
+ def build_parser_v58() -> argparse.ArgumentParser:
+     p = argparse.ArgumentParser(prog="tck-onboard-v58")
+     sub = p.add_subparsers(dest="command", required=True)
+@@ -1598,6 +1608,11 @@
+     pm.add_argument("--dest", required=True)
+     pm.add_argument("--target-version", type=int, default=PROTOCOL_VERSION)
+     pm.set_defaults(func=cmd_migrate_v49)
++
++    prh = sub.add_parser("recover-history")
++    prh.add_argument("--source", required=True)
++    prh.add_argument("--dest", required=True)
++    prh.set_defaults(func=cmd_recover_history_v64)
+     return p
+ 
+ 
+@@ -1655,6 +1670,22 @@
+             file=sys.stderr,
+         )
+         return 2
++    except HistoryRecoveryRefusedError as exc:
++        print(
++            json.dumps(
++                {
++                    "ok": False,
++                    "error_code": exc.error_code,
++                    "commit_outcome": "DEFINITELY_UNCOMMITTED",
++                    "details": exc.details,
++                    "error": str(exc)[:MAX_ERROR_CHARS],
++                },
++                indent=2,
++                sort_keys=True,
++            ),
++            file=sys.stderr,
++        )
++        return 2
+     except StoreFormatError as exc:
+         print(
+             json.dumps(
+--- a/tck_v0/committed_history_v61.py
++++ b/tck_v0/committed_history_v61.py
+@@ -79,6 +79,8 @@
+     errors: List[str] = []
+     if b"\r\n" in raw:
+         errors.append("CRLF line endings detected in committed_history.jsonl.")
++    if raw and not raw.endswith(b"\n"):
++        errors.append("Unterminated final line in committed_history.jsonl (missing trailing LF).")
+ 
+     entries: List[Dict[str, Any]] = []
+     referenced_receipts: Dict[str, str] = {}
+--- a/tck_v0/crash_consistency_inspector_v60.py
++++ b/tck_v0/crash_consistency_inspector_v60.py
+@@ -271,6 +271,8 @@
+         jraw = jpath.read_bytes()
+         if b"\r\n" in jraw:
+             errors.append("CRLF line endings in committed_history.jsonl.")
++        if jraw and not jraw.endswith(b"\n"):
++            errors.append("Unterminated final line in committed_history.jsonl (missing trailing LF).")
+         exp_prev = "0" * 64
+         exp_seq = 1
+         prev_jrev = 0
+--- a/tck_v0/raw_store_oracle_v62.py
++++ b/tck_v0/raw_store_oracle_v62.py
+@@ -267,6 +267,8 @@
+         jraw = jpath.read_bytes()
+         if b"\r\n" in jraw:
+             errors.append("CRLF line endings in committed_history.jsonl")
++        if jraw and not jraw.endswith(b"\n"):
++            errors.append("Unterminated final line in committed_history.jsonl (missing trailing LF)")
+         exp_prev = "0" * 64
+         exp_seq = 1
+         prev_jrev = 0
+--- /dev/null
++++ b/tck_v0/recover_history_v64.py
+@@ -0,0 +1,519 @@
++"""TCK v64 Explicit Offline Journal Recovery Tool (Recover-to-FRESH-Copy Only, 100% stdlib).
++
++Recovers an interrupted `committed_history.jsonl` append after atomic `current_commit.json`
++publication into a brand-new `--dest` directory ONLY when recovery is 100% unambiguous from:
++1. The pinned `current_commit.json` (valid canonical evaluator, intact snapshot, intact
++   reviewed-correction receipt & strict 54.0.0 review_scope if present, intact rollback_history).
++2. The exact existing LF-terminated prefix of `committed_history.jsonl` (valid hash chain,
++   monotonic revisions, zero duplicate keys, intact historical snapshots & receipts, exact
++   lineage binding to `current_commit.prior_revision` / `prior_commit_sha256` and
++   `rollback_history`).
++3. The unterminated trailing bytes (`tail_bytes`) at EOF of `committed_history.jsonl` being
++   an exact strict byte prefix (`expected_line_bytes.startswith(tail_bytes)`) of the
++   canonical JSONL entry for `current_commit.json`.
++
++Strict Safety Guarantees:
++- NEVER truncates or modifies `--source` in place.
++- NEVER guesses a commit, clears history, or downgrades an evaluator.
++- Refuses (`exit 2`) any ambiguous or corrupted store without creating `--dest`.
++"""
++
++from __future__ import annotations
++
++import argparse
++import hashlib
++import json
++import os
++import sys
++from pathlib import Path
++from typing import Any, Dict, List, Optional, Set
++
++from tck_v0.committed_history_v61 import (
++    GENESIS_PREV_SHA256,
++    HISTORY_ENTRY_SCHEMA_V61,
++    HISTORY_JOURNAL_FILENAME,
++    _build_entry_from_commit,
++    _canonical_sha256,
++    _fsync_dir_safe,
++    read_and_verify_committed_history_v61,
++)
++from tck_v0.static_mapper_v25 import EVALUATOR_SEMANTICS_BY_VERSION
++
++COMMIT_FILENAME = "current_commit.json"
++REVISIONS_DIRNAME = "revisions"
++
++
++class HistoryRecoveryRefusedError(Exception):
++    def __init__(self, message: str, *, error_code: str, details: Optional[Dict[str, Any]] = None) -> None:
++        super().__init__(message)
++        self.error_code = error_code
++        self.details = details or {}
++
++
++def _sha256_bytes(data: bytes) -> str:
++    return hashlib.sha256(data).hexdigest()
++
++
++def _safe_rel(root: Path, rel: str) -> Path:
++    if not isinstance(rel, str) or not rel or rel.startswith("/") or ".." in Path(rel).parts:
++        raise HistoryRecoveryRefusedError(
++            f"Unsafe relative path in store metadata: {rel!r}",
++            error_code="UNSAFE_PATH",
++        )
++    r = root.resolve()
++    cand = (root / rel).resolve()
++    try:
++        cand.relative_to(r)
++    except ValueError as exc:
++        raise HistoryRecoveryRefusedError(
++            f"Path escapes store root: {rel!r}",
++            error_code="UNSAFE_PATH",
++        ) from exc
++    return cand
++
++
++def _verify_file_bytes(root: Path, rel: str, expected_sha: str, label: str) -> bytes:
++    fpath = _safe_rel(root, rel)
++    if not fpath.exists() or not fpath.is_file():
++        raise HistoryRecoveryRefusedError(
++            f"Missing required file for {label}: {rel!r}",
++            error_code="MISSING_REQUIRED_FILE",
++            details={"label": label, "file": rel},
++        )
++    raw = fpath.read_bytes()
++    actual = _sha256_bytes(raw)
++    if actual != expected_sha:
++        raise HistoryRecoveryRefusedError(
++            f"SHA-256 mismatch for {label} ({rel!r})",
++            error_code="CORRUPTED_REQUIRED_FILE",
++            details={"label": label, "file": rel},
++        )
++    return raw
++
++
++def _write_fsync(path: Path, data: bytes) -> None:
++    with open(path, "wb") as fh:
++        fh.write(data)
++        fh.flush()
++        os.fsync(fh.fileno())
++
++
++def _infer_expected_event_type(commit: Dict[str, Any]) -> str:
++    if commit.get("rolled_back_from_revision") is not None:
++        return "rollback"
++    if isinstance(commit.get("active_reviewed_correction"), dict):
++        return "publish_reviewed_correction"
++    if commit.get("operation_kind") == "publish_registry":
++        return "publish_registry"
++    return "publish"
++
++
++def recover_history_to_fresh_copy_v64(source_dir: Path, dest_dir: Path) -> Dict[str, Any]:
++    """Validate source store strictly read-only; if unambiguous, write recovered copy to fresh `dest_dir`."""
++    source_dir = Path(source_dir)
++    dest_dir = Path(dest_dir)
++
++    if not source_dir.exists() or not source_dir.is_dir():
++        raise HistoryRecoveryRefusedError(
++            f"Source store directory does not exist: {source_dir}",
++            error_code="MISSING_SOURCE_STORE",
++        )
++    if dest_dir.exists():
++        raise HistoryRecoveryRefusedError(
++            "Refusing recovery: --dest must be a non-existent fresh directory (never recover in place or overwrite).",
++            error_code="DEST_MUST_BE_FRESH",
++        )
++    src_res = source_dir.resolve()
++    dst_res = dest_dir.resolve()
++    if dst_res == src_res or src_res in dst_res.parents or dst_res in src_res.parents:
++        raise HistoryRecoveryRefusedError(
++            "Refusing recovery: --dest overlaps with --source.",
++            error_code="DEST_OVERLAPS_SOURCE",
++        )
++
++    # 1. Read & validate pinned current_commit.json (strictly read-only)
++    commit_path = source_dir / COMMIT_FILENAME
++    if not commit_path.exists() or not commit_path.is_file():
++        raise HistoryRecoveryRefusedError(
++            "Missing current_commit.json in source store.",
++            error_code="MISSING_CURRENT_COMMIT",
++        )
++    raw_commit = commit_path.read_bytes()
++    if b"\r\n" in raw_commit:
++        raise HistoryRecoveryRefusedError(
++            "CRLF line endings detected in current_commit.json.",
++            error_code="INVALID_CURRENT_COMMIT",
++        )
++    try:
++        commit = json.loads(raw_commit.decode("utf-8"))
++    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
++        raise HistoryRecoveryRefusedError(
++            f"Malformed current_commit.json: {exc}",
++            error_code="INVALID_CURRENT_COMMIT",
++        ) from exc
++    if not isinstance(commit, dict):
++        raise HistoryRecoveryRefusedError(
++            "current_commit.json root must be an object.",
++            error_code="INVALID_CURRENT_COMMIT",
++        )
++    commit_sha = _sha256_bytes(raw_commit)
++    cur_rev = commit.get("revision")
++    if not isinstance(cur_rev, int) or isinstance(cur_rev, bool) or cur_rev < 1:
++        raise HistoryRecoveryRefusedError(
++            f"Invalid active revision in current_commit.json: {cur_rev!r}",
++            error_code="INVALID_CURRENT_COMMIT",
++        )
++
++    # Verify canonical evaluator (never downgrade or alter evaluator)
++    adv_ver = commit.get("effective_evaluator_version")
++    adv_sem = commit.get("effective_evaluator_semantics")
++    canon_sem = EVALUATOR_SEMANTICS_BY_VERSION.get(str(adv_ver))
++    if canon_sem is None or adv_sem != canon_sem:
++        raise HistoryRecoveryRefusedError(
++            f"Incompatible or unknown evaluator claim in current_commit.json: {adv_ver!r} ({adv_sem!r})",
++            error_code="INVALID_EVALUATOR_CLAIM",
++        )
++
++    # Verify active snapshot
++    snap_raw = _verify_file_bytes(
++        source_dir,
++        str(commit.get("active_state_file", "")),
++        str(commit.get("active_state_file_sha256", "")),
++        "active_snapshot",
++    )
++    snap_obj = json.loads(snap_raw.decode("utf-8"))
++    if snap_obj.get("state_hash") != commit.get("active_state_hash") or snap_obj.get("config_hash") != commit.get("active_config_hash"):
++        raise HistoryRecoveryRefusedError(
++            "Active snapshot hashes disagree with current_commit.json.",
++            error_code="INCONSISTENT_ACTIVE_SNAPSHOT",
++        )
++
++    # Verify active reviewed correction receipt & strict 54.0.0 review_scope if present
++    active_corr = commit.get("active_reviewed_correction")
++    if active_corr is not None:
++        if not isinstance(active_corr, dict):
++            raise HistoryRecoveryRefusedError(
++                "Invalid active_reviewed_correction in current_commit.json.",
++                error_code="INVALID_ACTIVE_CORRECTION",
++            )
++        if adv_ver != "54.0.0" or adv_sem != "strict_unicode_control_v54":
++            raise HistoryRecoveryRefusedError(
++                f"Active reviewed correction requires strict 54.0.0, found {adv_ver!r} ({adv_sem!r}).",
++                error_code="INCOMPATIBLE_EVALUATOR_FOR_REVIEWED_CORRECTION",
++            )
++        rec_raw = _verify_file_bytes(
++            source_dir,
++            str(active_corr.get("receipt_file", "")),
++            str(active_corr.get("receipt_sha256", "")),
++            "active_reviewed_correction_receipt",
++        )
++        rec_obj = json.loads(rec_raw.decode("utf-8"))
++        scope = rec_obj.get("review_scope") or {}
++        if (
++            scope.get("effective_evaluator_version") != adv_ver
++            or scope.get("effective_evaluator_semantics") != adv_sem
++            or scope.get("active_config_hash") != commit.get("active_config_hash")
++        ):
++            raise HistoryRecoveryRefusedError(
++                "Active reviewed-correction receipt review_scope disagrees with current_commit.json.",
++                error_code="INCOMPATIBLE_REVIEW_SCOPE",
++            )
++
++    # Verify rollback_history snapshots & receipts
++    rollback_history = commit.get("rollback_history") or []
++    rh_by_rev: Dict[int, Dict[str, Any]] = {}
++    for idx, h in enumerate(rollback_history):
++        if not isinstance(h, dict) or not isinstance(h.get("revision"), int):
++            raise HistoryRecoveryRefusedError(
++                f"Malformed rollback_history[{idx}] entry.",
++                error_code="INVALID_ROLLBACK_HISTORY",
++            )
++        _verify_file_bytes(
++            source_dir,
++            str(h.get("active_state_file", "")),
++            str(h.get("active_state_file_sha256", "")),
++            f"rollback_history[{idx}].snapshot",
++        )
++        hc = h.get("active_reviewed_correction")
++        if isinstance(hc, dict) and hc.get("receipt_file"):
++            _verify_file_bytes(
++                source_dir,
++                str(hc["receipt_file"]),
++                str(hc.get("receipt_sha256", "")),
++                f"rollback_history[{idx}].receipt",
++            )
++        rh_by_rev[int(h["revision"])] = h
++
++    # 2. Read & validate committed_history.jsonl exact prefix and trailing partial bytes
++    jpath = source_dir / HISTORY_JOURNAL_FILENAME
++    if not jpath.exists() or not jpath.is_file():
++        raise HistoryRecoveryRefusedError(
++            "Missing committed_history.jsonl; refusing to fabricate history from scratch.",
++            error_code="MISSING_HISTORY_JOURNAL",
++        )
++    jraw = jpath.read_bytes()
++    if b"\r\n" in jraw:
++        raise HistoryRecoveryRefusedError(
++            "CRLF line endings detected in committed_history.jsonl.",
++            error_code="CORRUPTED_HISTORY_PREFIX",
++        )
++
++    last_nl = jraw.rfind(b"\n")
++    if last_nl >= 0:
++        prefix_bytes = jraw[: last_nl + 1]
++        tail_bytes = jraw[last_nl + 1 :]
++    else:
++        prefix_bytes = b""
++        tail_bytes = jraw
++
++    prefix_entries: List[Dict[str, Any]] = []
++    prefix_keys: Set[str] = set()
++    prefix_by_rev: Dict[int, Dict[str, Any]] = {}
++    expected_prev_sha = GENESIS_PREV_SHA256
++    expected_seq = 1
++    prev_jrev = 0
++
++    if prefix_bytes:
++        for lno, raw_line in enumerate(prefix_bytes.splitlines(), start=1):
++            if not raw_line:
++                raise HistoryRecoveryRefusedError(
++                    f"Empty line in committed_history.jsonl prefix at line {lno}.",
++                    error_code="CORRUPTED_HISTORY_PREFIX",
++                )
++            try:
++                jobj = json.loads(raw_line.decode("utf-8"))
++            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
++                raise HistoryRecoveryRefusedError(
++                    f"Malformed JSON in committed_history.jsonl prefix at line {lno}: {exc}",
++                    error_code="CORRUPTED_HISTORY_PREFIX",
++                ) from exc
++            if not isinstance(jobj, dict):
++                raise HistoryRecoveryRefusedError(
++                    f"Non-object entry in committed_history.jsonl prefix at line {lno}.",
++                    error_code="CORRUPTED_HISTORY_PREFIX",
++                )
++            if jobj.get("entry_schema") != HISTORY_ENTRY_SCHEMA_V61:
++                raise HistoryRecoveryRefusedError(
++                    f"Unknown entry_schema at line {lno}: {jobj.get('entry_schema')!r}",
++                    error_code="CORRUPTED_HISTORY_PREFIX",
++                )
++            if jobj.get("seq") != expected_seq:
++                raise HistoryRecoveryRefusedError(
++                    f"Non-sequential seq at line {lno}: expected {expected_seq}, got {jobj.get('seq')!r}",
++                    error_code="CORRUPTED_HISTORY_PREFIX",
++                )
++            if jobj.get("prev_entry_sha256") != expected_prev_sha:
++                raise HistoryRecoveryRefusedError(
++                    f"Wrong predecessor hash chain at line {lno}.",
++                    error_code="WRONG_PREDECESSOR_IN_PREFIX",
++                )
++            jbody = {k: v for k, v in jobj.items() if k != "entry_sha256"}
++            csha = _canonical_sha256(jbody)
++            if jobj.get("entry_sha256") != csha:
++                raise HistoryRecoveryRefusedError(
++                    f"entry_sha256 mismatch at line {lno}.",
++                    error_code="CORRUPTED_HISTORY_PREFIX",
++                )
++            jrev = jobj.get("revision")
++            if not isinstance(jrev, int) or isinstance(jrev, bool) or jrev <= prev_jrev:
++                raise HistoryRecoveryRefusedError(
++                    f"Non-monotonic revision at line {lno}: {jrev!r} <= {prev_jrev!r}",
++                    error_code="CORRUPTED_HISTORY_PREFIX",
++                )
++            if prev_jrev > 0 and jrev != prev_jrev + 1:
++                raise HistoryRecoveryRefusedError(
++                    f"Omitted revision gap in committed_history.jsonl prefix at line {lno}: {prev_jrev} -> {jrev}",
++                    error_code="OMITTED_MIDDLE_LINE",
++                )
++            prev_jrev = jrev
++
++            ikey = jobj.get("idempotency_key")
++            if isinstance(ikey, str) and ikey:
++                if ikey in prefix_keys:
++                    raise HistoryRecoveryRefusedError(
++                        f"Duplicate idempotency_key {ikey!r} in committed_history.jsonl prefix at line {lno}.",
++                        error_code="CORRUPTED_HISTORY_PREFIX",
++                    )
++                prefix_keys.add(ikey)
++
++            sf = jobj.get("active_state_file")
++            ss = jobj.get("active_state_file_sha256")
++            if isinstance(sf, str) and sf:
++                _verify_file_bytes(source_dir, sf, str(ss or ""), f"prefix[{lno}].snapshot")
++            rf = jobj.get("receipt_file")
++            rs = jobj.get("receipt_sha256")
++            if isinstance(rf, str) and rf:
++                _verify_file_bytes(source_dir, rf, str(rs or ""), f"prefix[{lno}].receipt")
++
++            prefix_entries.append(jobj)
++            prefix_by_rev[jrev] = jobj
++            expected_prev_sha = csha
++            expected_seq += 1
++
++    # 3. Verify exact lineage binding between prefix and current_commit.json
++    prior_rev = int(commit.get("prior_revision") or 0)
++    prior_commit_sha = commit.get("prior_commit_sha256")
++
++    if prefix_entries:
++        last_p = prefix_entries[-1]
++        if last_p["revision"] == cur_rev:
++            if last_p.get("commit_sha256") != commit_sha:
++                raise HistoryRecoveryRefusedError(
++                    f"Same revision ({cur_rev}) in committed_history.jsonl has different commit_sha256 "
++                    f"({str(last_p.get('commit_sha256'))[:12]} != {commit_sha[:12]}).",
++                    error_code="SAME_REVISION_DIFFERENT_DIGEST",
++                )
++            if tail_bytes:
++                raise HistoryRecoveryRefusedError(
++                    "Unexpected trailing bytes after already-committed current revision.",
++                    error_code="TRAILING_BYTES_AFTER_COMMITTED_HEAD",
++                )
++            raise HistoryRecoveryRefusedError(
++                "Journal is already cleanly synced with current_commit.json; no recovery needed.",
++                error_code="ALREADY_CLEAN_NO_RECOVERY_NEEDED",
++            )
++        if last_p["revision"] > cur_rev:
++            raise HistoryRecoveryRefusedError(
++                f"Journal prefix revision {last_p['revision']} is ahead of current_commit revision {cur_rev}.",
++                error_code="JOURNAL_AHEAD_OF_COMMIT",
++            )
++        if last_p["revision"] != prior_rev or prior_rev != cur_rev - 1:
++            raise HistoryRecoveryRefusedError(
++                f"Prefix last revision ({last_p['revision']}) does not match current_commit prior_revision ({prior_rev}) for revision {cur_rev}.",
++                error_code="UNRELATED_OR_GAP_PREFIX",
++            )
++        if last_p.get("commit_sha256") != prior_commit_sha:
++            raise HistoryRecoveryRefusedError(
++                f"Prefix last commit_sha256 ({str(last_p.get('commit_sha256'))[:12]}) != current_commit prior_commit_sha256 ({str(prior_commit_sha)[:12]}): unrelated store prefix.",
++                error_code="UNRELATED_STORE_PREFIX",
++            )
++        if last_p.get("active_state_hash") != commit.get("prior_state_hash"):
++            raise HistoryRecoveryRefusedError(
++                "Prefix last active_state_hash disagrees with current_commit prior_state_hash: unrelated store prefix.",
++                error_code="UNRELATED_STORE_PREFIX",
++            )
++        # Verify every rollback_history revision matches prefix_by_rev (catches re-chained omitted middle lines!)
++        for rh_rev, rh in sorted(rh_by_rev.items()):
++            pe = prefix_by_rev.get(rh_rev)
++            if pe is None:
++                raise HistoryRecoveryRefusedError(
++                    f"Rollback history revision {rh_rev} is missing from committed_history.jsonl prefix.",
++                    error_code="OMITTED_MIDDLE_LINE",
++                )
++            if pe.get("commit_sha256") != rh.get("commit_sha256"):
++                raise HistoryRecoveryRefusedError(
++                    f"Prefix revision {rh_rev} commit_sha256 disagrees with rollback_history: unrelated store prefix.",
++                    error_code="UNRELATED_STORE_PREFIX",
++                )
++    else:
++        if cur_rev != 1 or prior_rev != 0 or prior_commit_sha is not None:
++            raise HistoryRecoveryRefusedError(
++                f"Empty committed_history.jsonl prefix cannot unambiguously recover revision {cur_rev} (never clear or guess prior history).",
++                error_code="MISSING_PRIOR_HISTORY",
++            )
++
++    # Verify idempotency_key of current_commit is not duplicated in prefix
++    cur_ikey = commit.get("idempotency_key")
++    if isinstance(cur_ikey, str) and cur_ikey and cur_ikey in prefix_keys:
++        raise HistoryRecoveryRefusedError(
++            f"Duplicate idempotency_key {cur_ikey!r} already exists in prefix.",
++            error_code="DUPLICATE_IDEMPOTENCY_KEY",
++        )
++
++    # 4. Exact canonical entry reconstruction & byte-prefix proof for tail_bytes
++    event_type = _infer_expected_event_type(commit)
++    expected_entry = _build_entry_from_commit(
++        commit,
++        commit_sha,
++        seq=expected_seq,
++        prev_entry_sha256=expected_prev_sha,
++        event_type=event_type,
++    )
++    expected_line_bytes = (json.dumps(expected_entry, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
++
++    if len(tail_bytes) >= len(expected_line_bytes) or not expected_line_bytes.startswith(tail_bytes):
++        raise HistoryRecoveryRefusedError(
++            f"Trailing {len(tail_bytes)} bytes in committed_history.jsonl are NOT a strict byte prefix of "
++            f"the canonical entry for pinned revision {cur_rev}; refusing ambiguous recovery.",
++            error_code="TAIL_PREFIX_MISMATCH",
++            details={"tail_len": len(tail_bytes), "expected_line_len": len(expected_line_bytes)},
++        )
++
++    # 5. Materialize fresh recovered copy into dest_dir (source_dir remains 100% untouched)
++    dest_dir.mkdir(parents=True, exist_ok=False)
++    dest_rev_dir = dest_dir / REVISIONS_DIRNAME
++    dest_rev_dir.mkdir(parents=True, exist_ok=True)
++
++    # Copy all committed revision snapshots and correction receipts (skip *.tmp)
++    src_rev_dir = source_dir / REVISIONS_DIRNAME
++    copied_revisions: List[str] = []
++    if src_rev_dir.exists() and src_rev_dir.is_dir():
++        for p in sorted(src_rev_dir.iterdir(), key=lambda x: x.name):
++            if p.is_file() and not p.name.endswith(".tmp"):
++                _write_fsync(dest_rev_dir / p.name, p.read_bytes())
++                copied_revisions.append(f"{REVISIONS_DIRNAME}/{p.name}")
++    _fsync_dir_safe(dest_rev_dir)
++
++    _write_fsync(dest_dir / COMMIT_FILENAME, raw_commit)
++    recovered_journal_bytes = prefix_bytes + expected_line_bytes
++    _write_fsync(dest_dir / HISTORY_JOURNAL_FILENAME, recovered_journal_bytes)
++    _fsync_dir_safe(dest_dir)
++
++    # Self-verify fresh copy journal integrity & head match
++    jcheck = read_and_verify_committed_history_v61(dest_dir)
++    last_e = jcheck.get("last_entry") or {}
++    if not jcheck.get("ok") or last_e.get("revision") != cur_rev or last_e.get("commit_sha256") != commit_sha:
++        raise HistoryRecoveryRefusedError(
++            f"Post-recovery journal verification failed: {jcheck.get('errors')}",
++            error_code="POST_RECOVERY_VERIFICATION_FAILED",
++        )
++
++    return {
++        "ok": True,
++        "tool": "recover_history_v64",
++        "recovery_mode": "FRESH_COPY_ONLY",
++        "source_untouched": True,
++        "recovered_revision": cur_rev,
++        "recovered_event_type": event_type,
++        "recovered_commit_sha256": commit_sha,
++        "effective_evaluator_version": adv_ver,
++        "effective_evaluator_semantics": adv_sem,
++        "prefix_entry_count": len(prefix_entries),
++        "tail_bytes_matched": len(tail_bytes),
++        "expected_line_bytes": len(expected_line_bytes),
++        "recovered_journal_entry_count": len(prefix_entries) + 1,
++        "copied_revision_files": len(copied_revisions),
++        "journal_verified_ok": True,
++        "journal_synced_with_current": True,
++    }
++
++
++def main(argv: Optional[List[str]] = None) -> int:
++    p = argparse.ArgumentParser(prog="tck-recover-history-v64")
++    p.add_argument("--source", required=True)
++    p.add_argument("--dest", required=True)
++    args = p.parse_args(argv)
++    try:
++        out = recover_history_to_fresh_copy_v64(Path(args.source), Path(args.dest))
++        print(json.dumps(out, indent=2, sort_keys=True))
++        return 0
++    except HistoryRecoveryRefusedError as exc:
++        print(
++            json.dumps(
++                {
++                    "ok": False,
++                    "tool": "recover_history_v64",
++                    "error_code": exc.error_code,
++                    "details": exc.details,
++                    "error": str(exc),
++                },
++                indent=2,
++                sort_keys=True,
++            ),
++            file=sys.stderr,
++        )
++        return 2
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+--- /dev/null
++++ b/tck_v0/verify_v64_journal_durability_and_recovery.py
+@@ -0,0 +1,497 @@
++"""TCK v64 Verifier: `committed_history.jsonl` Interrupted-Append Durability & Fresh-Copy Recovery.
++
++Pure stdlib, -O-explicit (zero bare `assert` statements), runs under both `-B -S` and `-B -S -O`.
++Keeps `semantic_ok` and `clean_packaging_ok` visibly separated.
++"""
++
++from __future__ import annotations
++
++import hashlib
++import json
++import os
++import shutil
++import subprocess
++import sys
++import tempfile
++from pathlib import Path
++from typing import Any, Dict, List, Optional, Tuple
++
++from tck_v0.committed_history_v61 import (
++    GENESIS_PREV_SHA256,
++    HISTORY_JOURNAL_FILENAME,
++    _canonical_sha256,
++    read_and_verify_committed_history_v61,
++)
++from tck_v0.crash_consistency_inspector_v60 import inspect_crash_consistency_v60
++from tck_v0.independent_store_inspector_v58 import inspect_store_on_disk_independently_v58
++from tck_v0.policy_conflict_audit_v56 import spec_sha256_v56
++from tck_v0.recover_history_v64 import recover_history_to_fresh_copy_v64
++from tck_v0.semantic_contract_v4 import UnlabeledFieldSpec
++
++
++def _check(cond: bool, msg: str) -> None:
++    if not cond:
++        raise RuntimeError(f"CHECK_FAILED: {msg}")
++
++
++def _sha256_file(p: Path) -> str:
++    return hashlib.sha256(p.read_bytes()).hexdigest()
++
++
++def _snapshot_tree_full(store_dir: Path) -> Dict[str, Any]:
++    files: Dict[str, str] = {}
++    dirs: List[str] = []
++    for p in sorted(store_dir.rglob("*")):
++        rel = p.relative_to(store_dir).as_posix()
++        if p.is_dir():
++            dirs.append(rel)
++        elif p.is_file() and p.name != ".lock":
++            files[rel] = _sha256_file(p)
++    return {"dirs": dirs, "files": files}
++
++
++def _run_py(repo_root: Path, py_flags: List[str], mod_args: List[str]) -> Tuple[int, str, str]:
++    env = dict(os.environ)
++    env["PYTHONPATH"] = str(repo_root)
++    env["PYTHONDONTWRITEBYTECODE"] = "1"
++    proc = subprocess.run(
++        [sys.executable, *py_flags, "-m", *mod_args],
++        cwd=str(repo_root),
++        env=env,
++        capture_output=True,
++        text=True,
++        timeout=60,
++    )
++    return proc.returncode, proc.stdout, proc.stderr
++
++
++def _run_cli(repo_root: Path, py_flags: List[str], cli_args: List[str]) -> Tuple[int, Dict[str, Any]]:
++    rc, out, err = _run_py(repo_root, py_flags, ["tck_v0.cli_onboard_v58", *cli_args])
++    raw = out.strip() if rc == 0 else (err.strip() or out.strip())
++    return rc, (json.loads(raw) if raw else {})
++
++
++def _run_standalone_readers_and_verify_readonly(
++    repo_root: Path,
++    py_flags: List[str],
++    store_dir: Path,
++    probe_batch: Path,
++) -> Dict[str, Any]:
++    before = _snapshot_tree_full(store_dir)
++    rc_exp, _ = _run_cli(repo_root, py_flags, ["explain-active", "--dest", str(store_dir)])
++    rc_dr, _ = _run_cli(repo_root, py_flags, ["dry-run", "--dest", str(store_dir), "--input", str(probe_batch)])
++    rc58, out58, _ = _run_py(repo_root, py_flags, ["tck_v0.independent_store_inspector_v58", "--dest", str(store_dir)])
++    rc60, out60, _ = _run_py(repo_root, py_flags, ["tck_v0.crash_consistency_inspector_v60", "--dest", str(store_dir)])
++    rc62, out62, _ = _run_py(repo_root, py_flags, ["tck_v0.raw_store_oracle_v62", "--dest", str(store_dir)])
++    after = _snapshot_tree_full(store_dir)
++    _check(before == after, f"Reader mutated store {store_dir}!")
++    return {
++        "reader_zero_mutation": before == after,
++        "explain_rc": rc_exp,
++        "dry_run_rc": rc_dr,
++        "inspector_v58_rc": rc58,
++        "crash_inspector_v60_rc": rc60,
++        "raw_oracle_v62_rc": rc62,
++        "raw_oracle_v62_report": json.loads(out62) if out62.strip() else {},
++    }
++
++
++def _write_registry(repo_root: Path, path: Path, version: str) -> None:
++    base = json.loads((repo_root / "tck_v0" / "fixtures_v39" / "rev1_base_v39.json").read_text(encoding="utf-8"))
++    base["registry_version"] = version
++    path.write_text(json.dumps(base, indent=2, sort_keys=True), encoding="utf-8")
++
++
++def _write_nbsp_batch(path: Path) -> UnlabeledFieldSpec:
++    spec = UnlabeledFieldSpec(
++        source_key="pressure\u00a0kpa",
++        value_type="float",
++        unit="kPa",
++        nullable=False,
++        schema_version="v2",
++        sample_value_pattern="101.3",
++    )
++    batch = {
++        "batch_id": "v64_nbsp_batch",
++        "fields": [
++            {
++                "source_key": spec.source_key,
++                "value_type": spec.value_type,
++                "unit": spec.unit,
++                "nullable": spec.nullable,
++                "schema_version": spec.schema_version,
++                "sample_value_pattern": spec.sample_value_pattern,
++            }
++        ],
++    }
++    path.write_text(json.dumps(batch, indent=2, sort_keys=True), encoding="utf-8")
++    return spec
++
++
++def _write_review(path: Path, orig_spec: UnlabeledFieldSpec, scope_config_hash: str, ticket: str) -> None:
++    review = {
++        "policy_version": "58.0.0",
++        "reviewer_id": "reviewer_v64",
++        "audit_ticket": ticket,
++        "rationale": "Audited NBSP replacement under strict 54.0.0.",
++        "target_index": 0,
++        "original_source_key": orig_spec.source_key,
++        "original_spec_sha256": spec_sha256_v56(orig_spec),
++        "corrected_source_key": "pressure_kpa",
++        "expected_scope_config_hash": scope_config_hash,
++        "expected_evaluator_version": "54.0.0",
++        "expected_evaluator_semantics": "strict_unicode_control_v54",
++    }
++    path.write_text(json.dumps(review, indent=2, sort_keys=True), encoding="utf-8")
++
++
++def _check_clean_packaging(repo_root: Path) -> Tuple[bool, List[str]]:
++    bad: List[str] = []
++    for p in sorted(repo_root.rglob("*")):
++        if "__pycache__" in p.parts or p.suffix in (".pyc", ".pyo"):
++            bad.append(p.relative_to(repo_root).as_posix())
++    return len(bad) == 0, bad
++
++
++def run_v64_mode(repo_root: Path, py_flags: List[str]) -> Dict[str, Any]:
++    results: Dict[str, Any] = {}
++    env = dict(os.environ)
++    env["PYTHONPATH"] = str(repo_root)
++    env["PYTHONDONTWRITEBYTECODE"] = "1"
++
++    with tempfile.TemporaryDirectory(prefix="tck_v64_run_") as td_str:
++        td = Path(td_str)
++        reg1 = td / "reg1.json"
++        reg2 = td / "reg2.json"
++        reg_other = td / "reg_other.json"
++        batch_p = td / "nbsp_batch.json"
++        _write_registry(repo_root, reg1, "39.0.0")
++        _write_registry(repo_root, reg2, "39.0.1")
++        _write_registry(repo_root, reg_other, "39.9.9")
++        orig_spec = _write_nbsp_batch(batch_p)
++
++        # Build clean 3-revision golden store: rev 1 (54.0.0) -> rev 2 (ordinary update) -> rev 3 (reviewed correction)
++        golden = td / "golden_store"
++        rc1, p1 = _run_cli(
++            repo_root, py_flags,
++            ["publish", "--registry", str(reg1), "--dest", str(golden), "--evaluator-version", "54.0.0", "--idempotency-key", "ep1:g1"],
++        )
++        _check(rc1 == 0 and p1["revision"] == 1, f"g1 failed: {p1}")
++        rc2, p2 = _run_cli(
++            repo_root, py_flags,
++            [
++                "publish", "--registry", str(reg2), "--dest", str(golden), "--evaluator-version", "54.0.0",
++                "--expected-prior-hash", p1["active_state_hash"], "--expected-prior-revision", "1",
++                "--idempotency-key", "ep1:g2",
++            ],
++        )
++        _check(rc2 == 0 and p2["revision"] == 2, f"g2 failed: {p2}")
++        rev_p = td / "review_g3.json"
++        _write_review(rev_p, orig_spec, p2["active_config_hash"], "TCK-V64-NBSP-01")
++        rc3, p3 = _run_cli(
++            repo_root, py_flags,
++            [
++                "publish-reviewed-correction", "--dest", str(golden), "--input", str(batch_p), "--review", str(rev_p),
++                "--expected-prior-hash", p2["active_state_hash"], "--expected-prior-revision", "2",
++                "--idempotency-key", "ep1:g3",
++            ],
++        )
++        _check(rc3 == 0 and p3["revision"] == 3, f"g3 failed: {p3}")
++
++        golden_journal_bytes = (golden / HISTORY_JOURNAL_FILENAME).read_bytes()
++        lines = golden_journal_bytes.splitlines(keepends=True)
++        _check(len(lines) == 3, f"Expected 3 journal lines, got {len(lines)}")
++        prefix_2_bytes = lines[0] + lines[1]
++        last_line_bytes = lines[2]
++        last_line_len = len(last_line_bytes)
++
++        # =====================================================================
++        # SCENARIO 1: Exhaustive byte-by-byte truncation across EVERY byte of the last line
++        # (k = 1 .. last_line_len - 1, plus k = 0)
++        # =====================================================================
++        trunc_base = td / "trunc_sweep_src"
++        shutil.copytree(golden, trunc_base)
++        trunc_jpath = trunc_base / HISTORY_JOURNAL_FILENAME
++        checked_offsets = 0
++        cli_boundary_offsets = [0, 1, last_line_len // 2, last_line_len - 1]
++
++        for k in range(0, last_line_len):
++            trunc_bytes = prefix_2_bytes + last_line_bytes[:k]
++            trunc_jpath.write_bytes(trunc_bytes)
++
++            # In-process exhaustive check at EVERY byte offset k:
++            # 1) For k >= 1 (strictly partial/unterminated last line), journal verifier & inspectors MUST reject
++            jstate = read_and_verify_committed_history_v61(trunc_base)
++            i58 = inspect_store_on_disk_independently_v58(trunc_base)
++            i60 = inspect_crash_consistency_v60(trunc_base)
++            if k >= 1:
++                _check(jstate["ok"] is False, f"Offset k={k}: journal verifier failed to reject truncated line!")
++                _check(i58["ok"] is False, f"Offset k={k}: inspector_v58 failed to reject truncated line!")
++                _check(i60["ok"] is False, f"Offset k={k}: crash_inspector_v60 failed to reject truncated line!")
++            # Verify readers mutated zero bytes
++            _check(trunc_jpath.read_bytes() == trunc_bytes, f"Offset k={k}: reader mutated journal!")
++
++            # 2) Recover to fresh copy -> MUST succeed, leave source identical, match golden journal byte-for-byte
++            fresh_dir = td / f"fresh_k_{k}"
++            rec = recover_history_to_fresh_copy_v64(trunc_base, fresh_dir)
++            _check(
++                rec["ok"] is True
++                and rec["tail_bytes_matched"] == k
++                and rec["recovered_revision"] == 3
++                and rec["effective_evaluator_version"] == "54.0.0",
++                f"Offset k={k}: recovery failed: {rec}",
++            )
++            _check(trunc_jpath.read_bytes() == trunc_bytes, f"Offset k={k}: recovery mutated source!")
++            _check((fresh_dir / HISTORY_JOURNAL_FILENAME).read_bytes() == golden_journal_bytes, f"Offset k={k}: recovered journal bytes != golden!")
++            checked_offsets += 1
++
++        # Full fresh-process CLI verification on boundary offsets (0, 1, mid, last_line_len - 1 [missing only LF])
++        cli_boundary_results: Dict[str, Any] = {}
++        for k in cli_boundary_offsets:
++            bsrc = td / f"cli_trunc_k_{k}"
++            shutil.copytree(golden, bsrc)
++            (bsrc / HISTORY_JOURNAL_FILENAME).write_bytes(prefix_2_bytes + last_line_bytes[:k])
++            rd = _run_standalone_readers_and_verify_readonly(repo_root, py_flags, bsrc, batch_p)
++            if k >= 1:
++                _check(
++                    rd["inspector_v58_rc"] == 1 and rd["crash_inspector_v60_rc"] == 1 and rd["raw_oracle_v62_rc"] == 1,
++                    f"CLI boundary k={k}: inspectors did not all reject: {rd}",
++                )
++            bfresh = td / f"cli_fresh_k_{k}"
++            before_src = _snapshot_tree_full(bsrc)
++            rc_rec, out_rec = _run_cli(repo_root, py_flags, ["recover-history", "--source", str(bsrc), "--dest", str(bfresh)])
++            after_src = _snapshot_tree_full(bsrc)
++            _check(rc_rec == 0 and out_rec.get("ok") is True and out_rec.get("tail_bytes_matched") == k, f"CLI recover k={k} failed: {out_rec}")
++            _check(before_src == after_src, f"CLI recover k={k} mutated source!")
++            rd_fresh = _run_standalone_readers_and_verify_readonly(repo_root, py_flags, bfresh, batch_p)
++            _check(
++                rd_fresh["explain_rc"] == 0
++                and rd_fresh["dry_run_rc"] == 0
++                and rd_fresh["inspector_v58_rc"] == 0
++                and rd_fresh["crash_inspector_v60_rc"] == 0
++                and rd_fresh["raw_oracle_v62_rc"] == 0
++                and rd_fresh["raw_oracle_v62_report"].get("journal_synced_with_current") is True,
++                f"CLI fresh copy k={k} failed verification: {rd_fresh}",
++            )
++            cli_boundary_results[f"k_{k}"] = {"recovered_ok": True, "source_untouched": True, "all_inspectors_ok": True}
++
++        results["scenario_1_exhaustive_last_line_truncations"] = {
++            "ok": True,
++            "last_line_byte_length": last_line_len,
++            "offsets_tested_count": checked_offsets,
++            "offsets_range": f"0..{last_line_len - 1}",
++            "all_k_ge_1_rejected_by_inspectors": True,
++            "all_offsets_recovered_byte_identical_to_golden": True,
++            "cli_boundary_checks": cli_boundary_results,
++        }
++
++        # =====================================================================
++        # SCENARIO 2: Adversarial negative controls (MUST refuse, 0 bytes mutated, dest not created)
++        # =====================================================================
++        # Create an unrelated store for Neg 4
++        other_store = td / "unrelated_other_store"
++        rc_o1, o1 = _run_cli(
++            repo_root, py_flags,
++            ["publish", "--registry", str(reg1), "--dest", str(other_store), "--evaluator-version", "54.0.0", "--idempotency-key", "ep1:oth1"],
++        )
++        _check(rc_o1 == 0, f"other1 failed: {o1}")
++        rc_o2, o2 = _run_cli(
++            repo_root, py_flags,
++            [
++                "publish", "--registry", str(reg2), "--dest", str(other_store), "--evaluator-version", "54.0.0",
++                "--expected-prior-hash", o1["active_state_hash"], "--expected-prior-revision", "1",
++                "--idempotency-key", "ep1:oth2",
++            ],
++        )
++        _check(rc_o2 == 0, f"other2 failed: {o2}")
++        unrelated_prefix_bytes = (other_store / HISTORY_JOURNAL_FILENAME).read_bytes()
++
++        # Construct the 4 adversarial journal byte payloads
++        e1 = json.loads(lines[0].decode("utf-8"))
++        e2 = json.loads(lines[1].decode("utf-8"))
++        e3 = json.loads(lines[2].decode("utf-8"))
++
++        # Neg 1: Complete wrong predecessor on line 2 (re-signed entry_sha256 with bogus prev_entry_sha256)
++        e2_wrong_prev = dict(e2)
++        e2_wrong_prev["prev_entry_sha256"] = "f" * 64
++        e2_wrong_prev.pop("entry_sha256", None)
++        e2_wrong_prev["entry_sha256"] = _canonical_sha256(e2_wrong_prev)
++        neg1_bytes = lines[0] + (json.dumps(e2_wrong_prev, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
++
++        # Neg 2a: Omitted middle line (raw: line 1 + line 3, omitting line 2)
++        neg2_raw_bytes = lines[0] + lines[2]
++
++        # Neg 2b: Omitted middle line EVEN IF re-chained (line 1 + re-signed rev 3 with seq=2 & prev=e1)
++        e3_rechained = dict(e3)
++        e3_rechained["seq"] = 2
++        e3_rechained["prev_entry_sha256"] = e1["entry_sha256"]
++        e3_rechained.pop("entry_sha256", None)
++        e3_rechained["entry_sha256"] = _canonical_sha256(e3_rechained)
++        neg2_rechained_bytes = lines[0] + (json.dumps(e3_rechained, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
++
++        # Neg 3: Same revision (rev 3), different commit_sha256 digest (validly chained & hashed!)
++        e3_diff_digest = dict(e3)
++        e3_diff_digest["commit_sha256"] = "a" * 64
++        e3_diff_digest.pop("entry_sha256", None)
++        e3_diff_digest["entry_sha256"] = _canonical_sha256(e3_diff_digest)
++        neg3_bytes = prefix_2_bytes + (json.dumps(e3_diff_digest, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
++
++        neg_cases = [
++            ("neg_1_complete_wrong_predecessor", neg1_bytes, "WRONG_PREDECESSOR_IN_PREFIX"),
++            ("neg_2a_omitted_middle_line_raw", neg2_raw_bytes, "CORRUPTED_HISTORY_PREFIX"),
++            ("neg_2b_omitted_middle_line_rechained", neg2_rechained_bytes, "OMITTED_MIDDLE_LINE"),
++            ("neg_3_same_revision_different_digest", neg3_bytes, "SAME_REVISION_DIFFERENT_DIGEST"),
++            ("neg_4_unrelated_store_prefix", unrelated_prefix_bytes, "UNRELATED_STORE_PREFIX"),
++        ]
++        neg_summary: Dict[str, Any] = {}
++        for name, bad_jbytes, expected_err in neg_cases:
++            nsrc = td / name
++            shutil.copytree(golden, nsrc)
++            (nsrc / HISTORY_JOURNAL_FILENAME).write_bytes(bad_jbytes)
++            rd = _run_standalone_readers_and_verify_readonly(repo_root, py_flags, nsrc, batch_p)
++            before_n = _snapshot_tree_full(nsrc)
++            ndest = td / f"{name}_should_not_exist"
++            rc_n, out_n = _run_cli(repo_root, py_flags, ["recover-history", "--source", str(nsrc), "--dest", str(ndest)])
++            after_n = _snapshot_tree_full(nsrc)
++            _check(rc_n == 2 and out_n.get("ok") is False, f"{name} was not refused: rc={rc_n} out={out_n}")
++            _check(out_n.get("error_code") == expected_err, f"{name} expected {expected_err}, got {out_n.get('error_code')}")
++            _check(before_n == after_n, f"{name} mutated source on refusal!")
++            _check(not ndest.exists(), f"{name} created dest directory on refusal!")
++            neg_summary[name] = {
++                "refused_rc": rc_n,
++                "error_code": out_n.get("error_code"),
++                "reader_zero_mutation": rd["reader_zero_mutation"],
++                "source_zero_mutation": before_n == after_n,
++                "dest_not_created": not ndest.exists(),
++            }
++
++        # Neg 5: In-place recovery attempt MUST be refused
++        inplace_src = td / "neg_5_inplace"
++        shutil.copytree(golden, inplace_src)
++        (inplace_src / HISTORY_JOURNAL_FILENAME).write_bytes(prefix_2_bytes + last_line_bytes[:40])
++        before_ip = _snapshot_tree_full(inplace_src)
++        rc_ip, out_ip = _run_cli(repo_root, py_flags, ["recover-history", "--source", str(inplace_src), "--dest", str(inplace_src)])
++        after_ip = _snapshot_tree_full(inplace_src)
++        _check(rc_ip == 2 and out_ip.get("error_code") == "DEST_MUST_BE_FRESH", f"in-place not refused: {out_ip}")
++        _check(before_ip == after_ip, "in-place refusal mutated source!")
++        neg_summary["neg_5_in_place_refusal"] = {
++            "refused_rc": rc_ip,
++            "error_code": out_ip.get("error_code"),
++            "source_zero_mutation": before_ip == after_ip,
++        }
++        results["scenario_2_adversarial_negative_controls"] = {"ok": True, "cases": neg_summary}
++
++        # =====================================================================
++        # SCENARIO 3: Genuinely interrupted OS child process (os._exit(137)) mid-append
++        # =====================================================================
++        torn_store = td / "torn_child_store"
++        rc_t1, t1 = _run_cli(
++            repo_root, py_flags,
++            ["publish", "--registry", str(reg1), "--dest", str(torn_store), "--evaluator-version", "54.0.0", "--idempotency-key", "ep1:t1"],
++        )
++        _check(rc_t1 == 0 and t1["revision"] == 1, f"t1 failed: {t1}")
++        rev_t2 = td / "review_t2.json"
++        _write_review(rev_t2, orig_spec, t1["active_config_hash"], "TCK-V64-TORN-01")
++
++        # Child atomically replaces current_commit.json, writes first 127 bytes of committed_history.jsonl entry, flushes+fsyncs, then os._exit(137)
++        torn_child_code = (
++            "import json, os\n"
++            "from pathlib import Path\n"
++            "import tck_v0.cli_onboard_v58 as cli\n"
++            "from tck_v0.committed_history_v61 import (\n"
++            "    HISTORY_JOURNAL_FILENAME, _build_entry_from_commit, read_and_verify_committed_history_v61\n"
++            ")\n"
++            "def _torn_append(store_dir, commit, commit_sha256, *, event_type):\n"
++            "    st = read_and_verify_committed_history_v61(Path(store_dir))\n"
++            "    ent = _build_entry_from_commit(commit, commit_sha256, seq=st['entry_count'] + 1, prev_entry_sha256=st['last_entry_sha256'], event_type=event_type)\n"
++            "    full_line = (json.dumps(ent, sort_keys=True, separators=(',', ':')) + '\\n').encode('utf-8')\n"
++            "    with open(Path(store_dir) / HISTORY_JOURNAL_FILENAME, 'ab') as fh:\n"
++            "        fh.write(full_line[:127])\n"
++            "        fh.flush()\n"
++            "        os.fsync(fh.fileno())\n"
++            "    os._exit(137)\n"
++            "cli.append_committed_history_entry_v61 = _torn_append\n"
++            f"prop = cli._load_review_proposal_v58(Path({str(rev_t2)!r}))\n"
++            "cli.publish_reviewed_correction_v58_internal(\n"
++            f"    Path({str(torn_store)!r}),\n"
++            f"    Path({str(batch_p)!r}),\n"
++            "    prop,\n"
++            f"    expected_prior_hash={t1['active_state_hash']!r},\n"
++            "    expected_prior_revision=1,\n"
++            "    idempotency_key='ep1:t2_torn',\n"
++            ")\n"
++        )
++        p_torn = subprocess.run([sys.executable, *py_flags, "-c", torn_child_code], cwd=str(repo_root), env=env, capture_output=True, text=True, timeout=60)
++        _check(p_torn.returncode == 137, f"Torn child expected exit 137, got {p_torn.returncode}: {p_torn.stderr}")
++
++        rd_torn = _run_standalone_readers_and_verify_readonly(repo_root, py_flags, torn_store, batch_p)
++        _check(
++            rd_torn["inspector_v58_rc"] == 1
++            and rd_torn["crash_inspector_v60_rc"] == 1
++            and rd_torn["raw_oracle_v62_rc"] == 1,
++            f"Torn store not rejected by all 3 inspectors: {rd_torn}",
++        )
++
++        # Recover torn store to fresh copy via CLI
++        fresh_from_torn = td / "fresh_from_torn_store"
++        before_torn = _snapshot_tree_full(torn_store)
++        rc_ft, out_ft = _run_cli(repo_root, py_flags, ["recover-history", "--source", str(torn_store), "--dest", str(fresh_from_torn)])
++        after_torn = _snapshot_tree_full(torn_store)
++        _check(rc_ft == 0 and out_ft.get("ok") is True and out_ft.get("tail_bytes_matched") == 127, f"Torn recovery failed: {out_ft}")
++        _check(before_torn == after_torn, "Torn recovery mutated source store!")
++
++        # Verify fresh copy passes explain-active, dry-run, and all 3 standalone inspectors
++        rc_exp_ft, exp_ft = _run_cli(repo_root, py_flags, ["explain-active", "--dest", str(fresh_from_torn)])
++        _check(rc_exp_ft == 0 and exp_ft.get("has_active_reviewed_correction") is True and "TCK-V64-TORN-01" in exp_ft.get("explanation", ""), f"Recovered explain-active failed: {exp_ft}")
++        rd_ft = _run_standalone_readers_and_verify_readonly(repo_root, py_flags, fresh_from_torn, batch_p)
++        _check(
++            rd_ft["inspector_v58_rc"] == 0
++            and rd_ft["crash_inspector_v60_rc"] == 0
++            and rd_ft["raw_oracle_v62_rc"] == 0
++            and rd_ft["raw_oracle_v62_report"].get("journal_synced_with_current") is True
++            and rd_ft["raw_oracle_v62_report"].get("forbidden_modules_loaded") == [],
++            f"Recovered fresh copy failed inspectors: {rd_ft}",
++        )
++
++        results["scenario_3_genuine_interrupted_append_and_recovery"] = {
++            "ok": True,
++            "child_exit_code": p_torn.returncode,
++            "torn_tail_bytes_written": 127,
++            "torn_store_rejected_by_all_3_inspectors": True,
++            "torn_store_reader_zero_mutation": rd_torn["reader_zero_mutation"],
++            "torn_store_recovery_zero_mutation": before_torn == after_torn,
++            "recovered_revision": out_ft["recovered_revision"],
++            "recovered_evaluator": out_ft["effective_evaluator_version"],
++            "recovered_ticket": exp_ft["active_reviewed_correction_receipt"]["provenance"]["audit_ticket"],
++            "fresh_copy_all_inspectors_ok": True,
++            "fresh_copy_journal_synced": rd_ft["raw_oracle_v62_report"]["journal_synced_with_current"],
++        }
++
++    return {"semantic_ok": True, "scenarios": results}
++
++
++def main(argv: Optional[List[str]] = None) -> int:
++    repo_root = Path(__file__).resolve().parent.parent
++    normal = run_v64_mode(repo_root, ["-B", "-S"])
++    opt = run_v64_mode(repo_root, ["-B", "-S", "-O"])
++    clean_ok, bad = _check_clean_packaging(repo_root)
++    semantic_ok = bool(normal["semantic_ok"] and opt["semantic_ok"])
++    report = {
++        "ok": semantic_ok and clean_ok,
++        "verifier": "verify_v64_journal_durability_and_recovery",
++        "platform": sys.platform,
++        "python_version": sys.version.split()[0],
++        "semantic_ok": semantic_ok,
++        "clean_packaging_ok": clean_ok,
++        "clean_packaging_violations": bad,
++        "modes": {
++            "normal_B_S": normal,
++            "optimized_B_S_O": opt,
++        },
++    }
++    print(json.dumps(report, indent=2, sort_keys=True))
++    return 0 if report["ok"] else 1
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+--- /dev/null
++++ b/tests/test_v64_journal_durability_and_recovery.py
+@@ -0,0 +1,81 @@
++"""TCK v64 Regression Suite: `committed_history.jsonl` Interrupted-Append Durability & Fresh-Copy Recovery.
++
++All assertions are -O-explicit (zero bare `assert` statements).
++"""
++
++from __future__ import annotations
++
++import json
++import os
++import subprocess
++import sys
++import tempfile
++from pathlib import Path
++from typing import List
++
++REPO_ROOT = Path(__file__).resolve().parent.parent
++
++
++def _expect(cond: bool, msg: str) -> None:
++    if not cond:
++        raise AssertionError(msg)
++
++
++def _run_py(py_flags: List[str], mod_args: List[str]) -> subprocess.CompletedProcess[str]:
++    env = dict(os.environ)
++    env["PYTHONPATH"] = str(REPO_ROOT)
++    env["PYTHONDONTWRITEBYTECODE"] = "1"
++    return subprocess.run(
++        [sys.executable, *py_flags, "-m", *mod_args],
++        cwd=str(REPO_ROOT),
++        env=env,
++        capture_output=True,
++        text=True,
++        timeout=180,
++    )
++
++
++def test_v64_verifier_normal_and_optimized() -> None:
++    proc = _run_py(["-B", "-S", "-O"], ["tck_v0.verify_v64_journal_durability_and_recovery"])
++    _expect(proc.returncode == 0, f"verify_v64 failed rc={proc.returncode}: {proc.stderr}\n{proc.stdout}")
++    rep = json.loads(proc.stdout)
++    _expect(rep.get("ok") is True, f"verify_v64 ok!=True: {rep}")
++    _expect(rep.get("semantic_ok") is True, f"verify_v64 semantic_ok!=True: {rep}")
++    _expect(rep.get("clean_packaging_ok") is True, f"verify_v64 clean_packaging_ok!=True: {rep}")
++    for mode_name in ("normal_B_S", "optimized_B_S_O"):
++        sc = rep["modes"][mode_name]["scenarios"]
++        s1 = sc["scenario_1_exhaustive_last_line_truncations"]
++        _expect(s1["offsets_tested_count"] == s1["last_line_byte_length"] and s1["offsets_tested_count"] > 500, f"{mode_name} S1 offsets")
++        _expect(s1["all_k_ge_1_rejected_by_inspectors"] is True, f"{mode_name} S1 inspectors")
++        _expect(s1["all_offsets_recovered_byte_identical_to_golden"] is True, f"{mode_name} S1 golden parity")
++        s2 = sc["scenario_2_adversarial_negative_controls"]["cases"]
++        _expect(len(s2) == 6, f"{mode_name} S2 count")
++        for cname, cdata in s2.items():
++            _expect(cdata["refused_rc"] == 2 and cdata["source_zero_mutation"] is True, f"{mode_name} {cname}")
++        s3 = sc["scenario_3_genuine_interrupted_append_and_recovery"]
++        _expect(s3["child_exit_code"] == 137 and s3["fresh_copy_journal_synced"] is True, f"{mode_name} S3")
++
++
++def test_v64_standalone_recover_cli_refuses_tampered_tail() -> None:
++    """Negative control: partial tail that does NOT match canonical entry prefix MUST be refused without creating dest."""
++    with tempfile.TemporaryDirectory(prefix="tck_v64_tail_neg_") as td_str:
++        td = Path(td_str)
++        src = td / "src"
++        dst = td / "dst_should_not_exist"
++        reg = REPO_ROOT / "tck_v0" / "fixtures_v39" / "rev1_base_v39.json"
++        p1 = _run_py(
++            ["-B", "-S", "-O"],
++            ["tck_v0.cli_onboard_v58", "publish", "--registry", str(reg), "--dest", str(src), "--evaluator-version", "54.0.0"],
++        )
++        _expect(p1.returncode == 0, f"publish failed: {p1.stderr}")
++        jpath = src / "committed_history.jsonl"
++        # Replace journal with non-matching partial tail bytes for rev 1
++        bad_tail = b'{"entry_schema":"tck_committed_history_entry_v61","BOGUS":true'
++        jpath.write_bytes(bad_tail)
++
++        pr = _run_py(["-B", "-S", "-O"], ["tck_v0.recover_history_v64", "--source", str(src), "--dest", str(dst)])
++        _expect(pr.returncode == 2, f"Expected exit 2 on tampered tail, got {pr.returncode}")
++        err = json.loads(pr.stderr)
++        _expect(err.get("error_code") == "TAIL_PREFIX_MISMATCH", f"Unexpected error_code: {err}")
++        _expect(jpath.read_bytes() == bad_tail, "Source journal was mutated on refusal!")
++        _expect(not dst.exists(), "Dest directory was created on refusal!")

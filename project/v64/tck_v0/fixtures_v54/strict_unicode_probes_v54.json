@@ -1,0 +1,1024 @@
+{
+  "alias_registry": {
+    "bindings": [],
+    "registry_id": "v54_empty",
+    "version": "1.0.0"
+  },
+  "batches": [
+    {
+      "batch_id": "c0c1_sep_tab_u0009_leading",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "22.5",
+          "schema_version": "v2",
+          "source_key": "\ttemp_celsius",
+          "unit": "degC",
+          "value_type": "float"
+        }
+      ],
+      "family": "c0_c1_separator_40_probes"
+    },
+    {
+      "batch_id": "c0c1_sep_tab_u0009_trailing",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "22.5",
+          "schema_version": "v2",
+          "source_key": "temp_celsius\t",
+          "unit": "degC",
+          "value_type": "float"
+        }
+      ],
+      "family": "c0_c1_separator_40_probes"
+    },
+    {
+      "batch_id": "c0c1_sep_tab_u0009_replace_sep",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "22.5",
+          "schema_version": "v2",
+          "source_key": "temp\tcelsius",
+          "unit": "degC",
+          "value_type": "float"
+        }
+      ],
+      "family": "c0_c1_separator_40_probes"
+    },
+    {
+      "batch_id": "c0c1_sep_tab_u0009_after_sep",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "22.5",
+          "schema_version": "v2",
+          "source_key": "temp_\tcelsius",
+          "unit": "degC",
+          "value_type": "float"
+        }
+      ],
+      "family": "c0_c1_separator_40_probes"
+    },
+    {
+      "batch_id": "c0c1_sep_vt_u000b_leading",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "22.5",
+          "schema_version": "v2",
+          "source_key": "\u000btemp_celsius",
+          "unit": "degC",
+          "value_type": "float"
+        }
+      ],
+      "family": "c0_c1_separator_40_probes"
+    },
+    {
+      "batch_id": "c0c1_sep_vt_u000b_trailing",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "22.5",
+          "schema_version": "v2",
+          "source_key": "temp_celsius\u000b",
+          "unit": "degC",
+          "value_type": "float"
+        }
+      ],
+      "family": "c0_c1_separator_40_probes"
+    },
+    {
+      "batch_id": "c0c1_sep_vt_u000b_replace_sep",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "22.5",
+          "schema_version": "v2",
+          "source_key": "temp\u000bcelsius",
+          "unit": "degC",
+          "value_type": "float"
+        }
+      ],
+      "family": "c0_c1_separator_40_probes"
+    },
+    {
+      "batch_id": "c0c1_sep_vt_u000b_after_sep",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "22.5",
+          "schema_version": "v2",
+          "source_key": "temp_\u000bcelsius",
+          "unit": "degC",
+          "value_type": "float"
+        }
+      ],
+      "family": "c0_c1_separator_40_probes"
+    },
+    {
+      "batch_id": "c0c1_sep_ff_u000c_leading",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "22.5",
+          "schema_version": "v2",
+          "source_key": "\ftemp_celsius",
+          "unit": "degC",
+          "value_type": "float"
+        }
+      ],
+      "family": "c0_c1_separator_40_probes"
+    },
+    {
+      "batch_id": "c0c1_sep_ff_u000c_trailing",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "22.5",
+          "schema_version": "v2",
+          "source_key": "temp_celsius\f",
+          "unit": "degC",
+          "value_type": "float"
+        }
+      ],
+      "family": "c0_c1_separator_40_probes"
+    },
+    {
+      "batch_id": "c0c1_sep_ff_u000c_replace_sep",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "22.5",
+          "schema_version": "v2",
+          "source_key": "temp\fcelsius",
+          "unit": "degC",
+          "value_type": "float"
+        }
+      ],
+      "family": "c0_c1_separator_40_probes"
+    },
+    {
+      "batch_id": "c0c1_sep_ff_u000c_after_sep",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "22.5",
+          "schema_version": "v2",
+          "source_key": "temp_\fcelsius",
+          "unit": "degC",
+          "value_type": "float"
+        }
+      ],
+      "family": "c0_c1_separator_40_probes"
+    },
+    {
+      "batch_id": "c0c1_sep_fs_u001c_leading",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "22.5",
+          "schema_version": "v2",
+          "source_key": "\u001ctemp_celsius",
+          "unit": "degC",
+          "value_type": "float"
+        }
+      ],
+      "family": "c0_c1_separator_40_probes"
+    },
+    {
+      "batch_id": "c0c1_sep_fs_u001c_trailing",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "22.5",
+          "schema_version": "v2",
+          "source_key": "temp_celsius\u001c",
+          "unit": "degC",
+          "value_type": "float"
+        }
+      ],
+      "family": "c0_c1_separator_40_probes"
+    },
+    {
+      "batch_id": "c0c1_sep_fs_u001c_replace_sep",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "22.5",
+          "schema_version": "v2",
+          "source_key": "temp\u001ccelsius",
+          "unit": "degC",
+          "value_type": "float"
+        }
+      ],
+      "family": "c0_c1_separator_40_probes"
+    },
+    {
+      "batch_id": "c0c1_sep_fs_u001c_after_sep",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "22.5",
+          "schema_version": "v2",
+          "source_key": "temp_\u001ccelsius",
+          "unit": "degC",
+          "value_type": "float"
+        }
+      ],
+      "family": "c0_c1_separator_40_probes"
+    },
+    {
+      "batch_id": "c0c1_sep_gs_u001d_leading",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "22.5",
+          "schema_version": "v2",
+          "source_key": "\u001dtemp_celsius",
+          "unit": "degC",
+          "value_type": "float"
+        }
+      ],
+      "family": "c0_c1_separator_40_probes"
+    },
+    {
+      "batch_id": "c0c1_sep_gs_u001d_trailing",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "22.5",
+          "schema_version": "v2",
+          "source_key": "temp_celsius\u001d",
+          "unit": "degC",
+          "value_type": "float"
+        }
+      ],
+      "family": "c0_c1_separator_40_probes"
+    },
+    {
+      "batch_id": "c0c1_sep_gs_u001d_replace_sep",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "22.5",
+          "schema_version": "v2",
+          "source_key": "temp\u001dcelsius",
+          "unit": "degC",
+          "value_type": "float"
+        }
+      ],
+      "family": "c0_c1_separator_40_probes"
+    },
+    {
+      "batch_id": "c0c1_sep_gs_u001d_after_sep",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "22.5",
+          "schema_version": "v2",
+          "source_key": "temp_\u001dcelsius",
+          "unit": "degC",
+          "value_type": "float"
+        }
+      ],
+      "family": "c0_c1_separator_40_probes"
+    },
+    {
+      "batch_id": "c0c1_sep_rs_u001e_leading",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "22.5",
+          "schema_version": "v2",
+          "source_key": "\u001etemp_celsius",
+          "unit": "degC",
+          "value_type": "float"
+        }
+      ],
+      "family": "c0_c1_separator_40_probes"
+    },
+    {
+      "batch_id": "c0c1_sep_rs_u001e_trailing",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "22.5",
+          "schema_version": "v2",
+          "source_key": "temp_celsius\u001e",
+          "unit": "degC",
+          "value_type": "float"
+        }
+      ],
+      "family": "c0_c1_separator_40_probes"
+    },
+    {
+      "batch_id": "c0c1_sep_rs_u001e_replace_sep",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "22.5",
+          "schema_version": "v2",
+          "source_key": "temp\u001ecelsius",
+          "unit": "degC",
+          "value_type": "float"
+        }
+      ],
+      "family": "c0_c1_separator_40_probes"
+    },
+    {
+      "batch_id": "c0c1_sep_rs_u001e_after_sep",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "22.5",
+          "schema_version": "v2",
+          "source_key": "temp_\u001ecelsius",
+          "unit": "degC",
+          "value_type": "float"
+        }
+      ],
+      "family": "c0_c1_separator_40_probes"
+    },
+    {
+      "batch_id": "c0c1_sep_us_u001f_leading",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "22.5",
+          "schema_version": "v2",
+          "source_key": "\u001ftemp_celsius",
+          "unit": "degC",
+          "value_type": "float"
+        }
+      ],
+      "family": "c0_c1_separator_40_probes"
+    },
+    {
+      "batch_id": "c0c1_sep_us_u001f_trailing",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "22.5",
+          "schema_version": "v2",
+          "source_key": "temp_celsius\u001f",
+          "unit": "degC",
+          "value_type": "float"
+        }
+      ],
+      "family": "c0_c1_separator_40_probes"
+    },
+    {
+      "batch_id": "c0c1_sep_us_u001f_replace_sep",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "22.5",
+          "schema_version": "v2",
+          "source_key": "temp\u001fcelsius",
+          "unit": "degC",
+          "value_type": "float"
+        }
+      ],
+      "family": "c0_c1_separator_40_probes"
+    },
+    {
+      "batch_id": "c0c1_sep_us_u001f_after_sep",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "22.5",
+          "schema_version": "v2",
+          "source_key": "temp_\u001fcelsius",
+          "unit": "degC",
+          "value_type": "float"
+        }
+      ],
+      "family": "c0_c1_separator_40_probes"
+    },
+    {
+      "batch_id": "c0c1_sep_nel_u0085_leading",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "22.5",
+          "schema_version": "v2",
+          "source_key": "\u0085temp_celsius",
+          "unit": "degC",
+          "value_type": "float"
+        }
+      ],
+      "family": "c0_c1_separator_40_probes"
+    },
+    {
+      "batch_id": "c0c1_sep_nel_u0085_trailing",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "22.5",
+          "schema_version": "v2",
+          "source_key": "temp_celsius\u0085",
+          "unit": "degC",
+          "value_type": "float"
+        }
+      ],
+      "family": "c0_c1_separator_40_probes"
+    },
+    {
+      "batch_id": "c0c1_sep_nel_u0085_replace_sep",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "22.5",
+          "schema_version": "v2",
+          "source_key": "temp\u0085celsius",
+          "unit": "degC",
+          "value_type": "float"
+        }
+      ],
+      "family": "c0_c1_separator_40_probes"
+    },
+    {
+      "batch_id": "c0c1_sep_nel_u0085_after_sep",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "22.5",
+          "schema_version": "v2",
+          "source_key": "temp_\u0085celsius",
+          "unit": "degC",
+          "value_type": "float"
+        }
+      ],
+      "family": "c0_c1_separator_40_probes"
+    },
+    {
+      "batch_id": "c0c1_sep_ls_u2028_leading",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "22.5",
+          "schema_version": "v2",
+          "source_key": "\u2028temp_celsius",
+          "unit": "degC",
+          "value_type": "float"
+        }
+      ],
+      "family": "c0_c1_separator_40_probes"
+    },
+    {
+      "batch_id": "c0c1_sep_ls_u2028_trailing",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "22.5",
+          "schema_version": "v2",
+          "source_key": "temp_celsius\u2028",
+          "unit": "degC",
+          "value_type": "float"
+        }
+      ],
+      "family": "c0_c1_separator_40_probes"
+    },
+    {
+      "batch_id": "c0c1_sep_ls_u2028_replace_sep",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "22.5",
+          "schema_version": "v2",
+          "source_key": "temp\u2028celsius",
+          "unit": "degC",
+          "value_type": "float"
+        }
+      ],
+      "family": "c0_c1_separator_40_probes"
+    },
+    {
+      "batch_id": "c0c1_sep_ls_u2028_after_sep",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "22.5",
+          "schema_version": "v2",
+          "source_key": "temp_\u2028celsius",
+          "unit": "degC",
+          "value_type": "float"
+        }
+      ],
+      "family": "c0_c1_separator_40_probes"
+    },
+    {
+      "batch_id": "c0c1_sep_ps_u2029_leading",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "22.5",
+          "schema_version": "v2",
+          "source_key": "\u2029temp_celsius",
+          "unit": "degC",
+          "value_type": "float"
+        }
+      ],
+      "family": "c0_c1_separator_40_probes"
+    },
+    {
+      "batch_id": "c0c1_sep_ps_u2029_trailing",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "22.5",
+          "schema_version": "v2",
+          "source_key": "temp_celsius\u2029",
+          "unit": "degC",
+          "value_type": "float"
+        }
+      ],
+      "family": "c0_c1_separator_40_probes"
+    },
+    {
+      "batch_id": "c0c1_sep_ps_u2029_replace_sep",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "22.5",
+          "schema_version": "v2",
+          "source_key": "temp\u2029celsius",
+          "unit": "degC",
+          "value_type": "float"
+        }
+      ],
+      "family": "c0_c1_separator_40_probes"
+    },
+    {
+      "batch_id": "c0c1_sep_ps_u2029_after_sep",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "22.5",
+          "schema_version": "v2",
+          "source_key": "temp_\u2029celsius",
+          "unit": "degC",
+          "value_type": "float"
+        }
+      ],
+      "family": "c0_c1_separator_40_probes"
+    },
+    {
+      "batch_id": "extra_ctrl_cf_zs_nul_u0000",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "22.5",
+          "schema_version": "v2",
+          "source_key": "temp_celsius\u0000",
+          "unit": "degC",
+          "value_type": "float"
+        }
+      ],
+      "family": "control_format_unicode_space"
+    },
+    {
+      "batch_id": "extra_ctrl_cf_zs_cr_u000d",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "22.5",
+          "schema_version": "v2",
+          "source_key": "temp_celsius\r",
+          "unit": "degC",
+          "value_type": "float"
+        }
+      ],
+      "family": "control_format_unicode_space"
+    },
+    {
+      "batch_id": "extra_ctrl_cf_zs_lf_u000a",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "22.5",
+          "schema_version": "v2",
+          "source_key": "temp_celsius\n",
+          "unit": "degC",
+          "value_type": "float"
+        }
+      ],
+      "family": "control_format_unicode_space"
+    },
+    {
+      "batch_id": "extra_ctrl_cf_zs_del_u007f",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "22.5",
+          "schema_version": "v2",
+          "source_key": "temp_celsius\u007f",
+          "unit": "degC",
+          "value_type": "float"
+        }
+      ],
+      "family": "control_format_unicode_space"
+    },
+    {
+      "batch_id": "extra_ctrl_cf_zs_zwsp_u200b",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "22.5",
+          "schema_version": "v2",
+          "source_key": "temp_\u200bcelsius",
+          "unit": "degC",
+          "value_type": "float"
+        }
+      ],
+      "family": "control_format_unicode_space"
+    },
+    {
+      "batch_id": "extra_ctrl_cf_zs_zwnj_u200c",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "22.5",
+          "schema_version": "v2",
+          "source_key": "temp_\u200ccelsius",
+          "unit": "degC",
+          "value_type": "float"
+        }
+      ],
+      "family": "control_format_unicode_space"
+    },
+    {
+      "batch_id": "extra_ctrl_cf_zs_zwj_u200d",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "22.5",
+          "schema_version": "v2",
+          "source_key": "temp_\u200dcelsius",
+          "unit": "degC",
+          "value_type": "float"
+        }
+      ],
+      "family": "control_format_unicode_space"
+    },
+    {
+      "batch_id": "extra_ctrl_cf_zs_bom_ufeff",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "22.5",
+          "schema_version": "v2",
+          "source_key": "\ufefftemp_celsius",
+          "unit": "degC",
+          "value_type": "float"
+        }
+      ],
+      "family": "control_format_unicode_space"
+    },
+    {
+      "batch_id": "extra_ctrl_cf_zs_rlo_u202e",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "22.5",
+          "schema_version": "v2",
+          "source_key": "\u202etemp_celsius",
+          "unit": "degC",
+          "value_type": "float"
+        }
+      ],
+      "family": "control_format_unicode_space"
+    },
+    {
+      "batch_id": "extra_ctrl_cf_zs_nbsp_u00a0",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "22.5",
+          "schema_version": "v2",
+          "source_key": "temp\u00a0celsius",
+          "unit": "degC",
+          "value_type": "float"
+        }
+      ],
+      "family": "control_format_unicode_space"
+    },
+    {
+      "batch_id": "extra_ctrl_cf_zs_emsp_u2003",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "22.5",
+          "schema_version": "v2",
+          "source_key": "temp\u2003celsius",
+          "unit": "degC",
+          "value_type": "float"
+        }
+      ],
+      "family": "control_format_unicode_space"
+    },
+    {
+      "batch_id": "extra_ctrl_cf_zs_idsp_u3000",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "22.5",
+          "schema_version": "v2",
+          "source_key": "temp\u3000celsius",
+          "unit": "degC",
+          "value_type": "float"
+        }
+      ],
+      "family": "control_format_unicode_space"
+    },
+    {
+      "batch_id": "sibling_dup_tab",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "22.5",
+          "schema_version": "v2",
+          "source_key": "temp_celsius",
+          "unit": "degC",
+          "value_type": "float"
+        },
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "22.5",
+          "schema_version": "v2",
+          "source_key": "temp_celsius\t",
+          "unit": "degC",
+          "value_type": "float"
+        }
+      ],
+      "family": "malformed_sibling_duplicate"
+    },
+    {
+      "batch_id": "sibling_dup_ls",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "22.5",
+          "schema_version": "v2",
+          "source_key": "temp_celsius",
+          "unit": "degC",
+          "value_type": "float"
+        },
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "22.5",
+          "schema_version": "v2",
+          "source_key": "temp\u2028celsius",
+          "unit": "degC",
+          "value_type": "float"
+        }
+      ],
+      "family": "malformed_sibling_duplicate"
+    },
+    {
+      "batch_id": "sibling_dup_zwsp",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "22.5",
+          "schema_version": "v2",
+          "source_key": "temp_celsius",
+          "unit": "degC",
+          "value_type": "float"
+        },
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "22.5",
+          "schema_version": "v2",
+          "source_key": "temp_\u200bcelsius",
+          "unit": "degC",
+          "value_type": "float"
+        }
+      ],
+      "family": "malformed_sibling_duplicate"
+    },
+    {
+      "batch_id": "sibling_dup_nbsp",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "101.3",
+          "schema_version": "v2",
+          "source_key": "pressure_kpa",
+          "unit": "kPa",
+          "value_type": "float"
+        },
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "101.3",
+          "schema_version": "v2",
+          "source_key": "pressure\u00a0kpa",
+          "unit": "kPa",
+          "value_type": "float"
+        }
+      ],
+      "family": "malformed_sibling_duplicate"
+    },
+    {
+      "batch_id": "sibling_dup_nel_with_unrelated_valid",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "14",
+          "schema_version": "v2",
+          "source_key": "latency_ms",
+          "unit": "ms",
+          "value_type": "int"
+        },
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "14",
+          "schema_version": "v2",
+          "source_key": "latency\u0085ms",
+          "unit": "ms",
+          "value_type": "int"
+        },
+        {
+          "expected_status": "MAPPED",
+          "expected_target": "site_zone",
+          "nullable": false,
+          "sample_value_pattern": "north-bay-1",
+          "schema_version": "v2",
+          "source_key": "site_zone",
+          "unit": "none",
+          "value_type": "slug"
+        }
+      ],
+      "family": "malformed_sibling_duplicate"
+    },
+    {
+      "batch_id": "benign_unicode_controls_a",
+      "cases": [
+        {
+          "expected_status": "MAPPED",
+          "expected_target": "temp_celsius",
+          "nullable": false,
+          "sample_value_pattern": "22.5",
+          "schema_version": "v2",
+          "source_key": "\uff54\uff45\uff4d\uff50_\uff43\uff45\uff4c\uff53\uff49\uff55\uff53",
+          "unit": "degC",
+          "value_type": "float"
+        },
+        {
+          "expected_status": "MAPPED",
+          "expected_target": "latency_ms",
+          "nullable": false,
+          "sample_value_pattern": "15",
+          "schema_version": "v2",
+          "source_key": "latency\u2010ms",
+          "unit": "ms",
+          "value_type": "int"
+        }
+      ],
+      "family": "benign_unicode_controls"
+    },
+    {
+      "batch_id": "benign_unicode_controls_b",
+      "cases": [
+        {
+          "expected_status": "MAPPED",
+          "expected_target": "temp_celsius",
+          "nullable": false,
+          "sample_value_pattern": "21.0",
+          "schema_version": "v2",
+          "source_key": "temp\u00e9rature_degc",
+          "unit": "degC",
+          "value_type": "float"
+        }
+      ],
+      "family": "benign_unicode_controls"
+    }
+  ],
+  "split_id": "v54_strict_unicode_probes"
+}

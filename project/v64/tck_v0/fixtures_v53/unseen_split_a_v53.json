@@ -1,0 +1,478 @@
+{
+  "alias_registry": {
+    "bindings": [],
+    "registry_id": "v53_empty",
+    "version": "1.0.0"
+  },
+  "batches": [
+    {
+      "batch_id": "a_dimensional_conflicts",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "101.3",
+          "schema_version": "v2",
+          "source_key": "temp_celsius",
+          "unit": "kPa",
+          "value_type": "float"
+        },
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "24.0",
+          "schema_version": "v2",
+          "source_key": "pressure_kpa",
+          "unit": "degC",
+          "value_type": "float"
+        },
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "100",
+          "schema_version": "v2",
+          "source_key": "latency_ms",
+          "unit": "kPa",
+          "value_type": "int"
+        },
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "15",
+          "schema_version": "v2",
+          "source_key": "temp_reading",
+          "unit": "ms",
+          "value_type": "int"
+        },
+        {
+          "expected_status": "MAPPED",
+          "expected_target": "temp_celsius",
+          "nullable": false,
+          "sample_value_pattern": "21.8",
+          "schema_version": "v2",
+          "source_key": "telemetry.temp_celsius",
+          "unit": "degC",
+          "value_type": "float"
+        },
+        {
+          "expected_status": "MAPPED",
+          "expected_target": "latency_ms",
+          "nullable": false,
+          "sample_value_pattern": "18",
+          "schema_version": "v2",
+          "source_key": "telemetry.latency_ms",
+          "unit": "ms",
+          "value_type": "int"
+        }
+      ],
+      "family": "dimensional_conflicts"
+    },
+    {
+      "batch_id": "a_contradictory_suffixes",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "72.5",
+          "schema_version": "v2",
+          "source_key": "temp_celsius_f",
+          "unit": "degC",
+          "value_type": "float"
+        },
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "295.15",
+          "schema_version": "v2",
+          "source_key": "temp_degc_k",
+          "unit": "degC",
+          "value_type": "float"
+        },
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "1.01",
+          "schema_version": "v2",
+          "source_key": "pressure_kpa_bar",
+          "unit": "kPa",
+          "value_type": "float"
+        },
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "2",
+          "schema_version": "v2",
+          "source_key": "latency_ms_s",
+          "unit": "ms",
+          "value_type": "int"
+        },
+        {
+          "expected_status": "MAPPED",
+          "expected_target": "pressure_kpa",
+          "nullable": false,
+          "sample_value_pattern": "101.2",
+          "schema_version": "v2",
+          "source_key": "pressure_kpa",
+          "unit": "kPa",
+          "value_type": "float"
+        },
+        {
+          "expected_status": "MAPPED",
+          "expected_target": "device_id",
+          "nullable": false,
+          "sample_value_pattern": "DEV-4102",
+          "schema_version": "v2",
+          "source_key": "device_id",
+          "unit": "none",
+          "value_type": "id_str"
+        }
+      ],
+      "family": "contradictory_suffixes"
+    },
+    {
+      "batch_id": "a_value_range_wrong_quantity",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "-300.0",
+          "schema_version": "v2",
+          "source_key": "temp_celsius",
+          "unit": "degC",
+          "value_type": "float"
+        },
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "-12.5",
+          "schema_version": "v2",
+          "source_key": "pressure_kpa",
+          "unit": "kPa",
+          "value_type": "float"
+        },
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "-40",
+          "schema_version": "v2",
+          "source_key": "latency_ms",
+          "unit": "ms",
+          "value_type": "int"
+        },
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "BAT-8801",
+          "schema_version": "v2",
+          "source_key": "device_id",
+          "unit": "none",
+          "value_type": "id_str"
+        },
+        {
+          "expected_status": "MAPPED",
+          "expected_target": "batch_id",
+          "nullable": false,
+          "sample_value_pattern": "BAT-8802",
+          "schema_version": "v2",
+          "source_key": "batch_id",
+          "unit": "none",
+          "value_type": "id_str"
+        },
+        {
+          "expected_status": "MAPPED",
+          "expected_target": "site_zone",
+          "nullable": false,
+          "sample_value_pattern": "east-bay-4",
+          "schema_version": "v2",
+          "source_key": "site_zone",
+          "unit": "none",
+          "value_type": "slug"
+        }
+      ],
+      "family": "value_range_wrong_quantity"
+    },
+    {
+      "batch_id": "a_unit_conversions",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "68.0",
+          "schema_version": "v2",
+          "source_key": "temp_fahrenheit",
+          "unit": "degF",
+          "value_type": "float"
+        },
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "293.15",
+          "schema_version": "v2",
+          "source_key": "temp_kelvin",
+          "unit": "K",
+          "value_type": "float"
+        },
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "14.7",
+          "schema_version": "v2",
+          "source_key": "pressure_psi",
+          "unit": "psi",
+          "value_type": "float"
+        },
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "0.25",
+          "schema_version": "v2",
+          "source_key": "latency_sec",
+          "unit": "s",
+          "value_type": "float"
+        },
+        {
+          "expected_status": "MAPPED",
+          "expected_target": "recorded_utc",
+          "nullable": false,
+          "sample_value_pattern": "1735170000",
+          "schema_version": "v2",
+          "source_key": "recorded_utc",
+          "unit": "epoch_s",
+          "value_type": "timestamp"
+        },
+        {
+          "expected_status": "MAPPED",
+          "expected_target": "alert_active",
+          "nullable": false,
+          "sample_value_pattern": "false",
+          "schema_version": "v2",
+          "source_key": "alert_active",
+          "unit": "none",
+          "value_type": "bool"
+        }
+      ],
+      "family": "unit_conversions"
+    },
+    {
+      "batch_id": "a_empty_values",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "",
+          "schema_version": "v2",
+          "source_key": "temp_celsius",
+          "unit": "degC",
+          "value_type": "float"
+        },
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "   ",
+          "schema_version": "v2",
+          "source_key": "pressure_kpa",
+          "unit": "kPa",
+          "value_type": "float"
+        },
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "N/A",
+          "schema_version": "v2",
+          "source_key": "latency_ms",
+          "unit": "ms",
+          "value_type": "int"
+        },
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "22.0",
+          "schema_version": "v2",
+          "source_key": "",
+          "unit": "degC",
+          "value_type": "float"
+        },
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": true,
+          "sample_value_pattern": "DEV-5501",
+          "schema_version": "v2",
+          "source_key": "device_id",
+          "unit": "none",
+          "value_type": "id_str"
+        },
+        {
+          "expected_status": "MAPPED",
+          "expected_target": "site_zone",
+          "nullable": false,
+          "sample_value_pattern": "west-bay-1",
+          "schema_version": "v2",
+          "source_key": "site_zone",
+          "unit": "none",
+          "value_type": "slug"
+        }
+      ],
+      "family": "empty_values"
+    },
+    {
+      "batch_id": "a_multilingual_unseen_labels",
+      "cases": [
+        {
+          "expected_status": "ABSTAIN",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "21.0",
+          "schema_version": "v2",
+          "source_key": "temperatur_degc",
+          "unit": "degC",
+          "value_type": "float"
+        },
+        {
+          "expected_status": "ABSTAIN",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "100.5",
+          "schema_version": "v2",
+          "source_key": "druck_kpa",
+          "unit": "kPa",
+          "value_type": "float"
+        },
+        {
+          "expected_status": "ABSTAIN",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "12",
+          "schema_version": "v2",
+          "source_key": "latenz_ms",
+          "unit": "ms",
+          "value_type": "int"
+        },
+        {
+          "expected_status": "ABSTAIN",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "21.0",
+          "schema_version": "v2",
+          "source_key": "\u6e29\u5ea6_degc",
+          "unit": "degC",
+          "value_type": "float"
+        },
+        {
+          "expected_status": "ABSTAIN",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "60.0",
+          "schema_version": "v2",
+          "source_key": "vibration_hz",
+          "unit": "Hz",
+          "value_type": "float"
+        },
+        {
+          "expected_status": "MAPPED",
+          "expected_target": "temp_celsius",
+          "nullable": false,
+          "sample_value_pattern": "22.3",
+          "schema_version": "v2",
+          "source_key": "temp\u00e9rature_degc",
+          "unit": "degC",
+          "value_type": "float"
+        }
+      ],
+      "family": "multilingual_unseen_labels"
+    },
+    {
+      "batch_id": "a_dup_norm_1",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "25.0",
+          "schema_version": "v2",
+          "source_key": "TempCelsius",
+          "unit": "degC",
+          "value_type": "float"
+        },
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "77.0",
+          "schema_version": "v2",
+          "source_key": "temp_celsius",
+          "unit": "degF",
+          "value_type": "float"
+        },
+        {
+          "expected_status": "MAPPED",
+          "expected_target": "site_zone",
+          "nullable": false,
+          "sample_value_pattern": "south-bay-3",
+          "schema_version": "v2",
+          "source_key": "site_zone",
+          "unit": "none",
+          "value_type": "slug"
+        }
+      ],
+      "family": "duplicate_after_normalization"
+    },
+    {
+      "batch_id": "a_dup_norm_2",
+      "cases": [
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "101.0",
+          "schema_version": "v2",
+          "source_key": "telemetry.pressure_kpa",
+          "unit": "kPa",
+          "value_type": "float"
+        },
+        {
+          "expected_status": "REJECT",
+          "expected_target": null,
+          "nullable": false,
+          "sample_value_pattern": "14.6",
+          "schema_version": "v2",
+          "source_key": "telemetry.pressure-kpa",
+          "unit": "psi",
+          "value_type": "float"
+        },
+        {
+          "expected_status": "MAPPED",
+          "expected_target": "alert_active",
+          "nullable": false,
+          "sample_value_pattern": "true",
+          "schema_version": "v2",
+          "source_key": "alert_active",
+          "unit": "none",
+          "value_type": "bool"
+        }
+      ],
+      "family": "duplicate_after_normalization"
+    }
+  ],
+  "split_id": "v53_unseen_split_a"
+}
